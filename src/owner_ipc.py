@@ -15,6 +15,7 @@ from panel.catalog_management import (
     CatalogStaleError, CatalogValidationError,
 )
 from src.agent_mailbox import MailboxError
+from src.integration_gateway import GatewayError
 from src.mcp_installer import InstallerError
 from src.paid_policy import PaidPolicyConflict
 from src.shutdown import StaleShutdownState
@@ -37,6 +38,7 @@ _READ = {
     "transfer": {"prepare"},
     "installer": {"status"},
     "mailbox": {"status"},
+    "projects": {"status", "budget", "check"},
 }
 _WRITE = {
     "catalog_management": {
@@ -49,11 +51,12 @@ _WRITE = {
     "queue": {"recover", "cancel", "set_priority"},
     "installer": {"apply", "remove"},
     "mailbox": {"assign", "cancel"},
+    "projects": {"create", "rotate", "revoke", "set_active"},
 }
 _ERRORS = {
     cls.__name__: cls for cls in (CatalogValidationError, CatalogNotFoundError, CatalogKeyBindingError,
                                   CatalogStaleError, CatalogConflictError, InstallerError,
-                                  MailboxError, PaidPolicyConflict,
+                                  MailboxError, GatewayError, PaidPolicyConflict,
                                   StaleShutdownState, KeyError, TypeError, ValueError)
 }
 
@@ -145,6 +148,7 @@ class OwnerService:
         from src.approval import ApprovalGateway
         from src.mailbox_service import MailboxService
         from src.mcp_installer import McpInstaller
+        from src.project_service import ProjectService
         from src.queue_service import QueueService
         from src.shutdown import EmergencyShutdown
         from src.transfer_service import TransferService
@@ -182,6 +186,10 @@ class OwnerService:
             "mailbox": MailboxService(
                 os.environ.get("MODEL_ROUTER_AGENT_REGISTRY_DIR")
                 or Path(__file__).resolve().parents[1] / "data" / "agents"
+            ),
+            "projects": ProjectService(
+                os.environ.get("MODEL_ROUTER_INTEGRATION_DIR")
+                or Path(db_path).parent / "integration"
             ),
         }
 

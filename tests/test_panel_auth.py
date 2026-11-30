@@ -265,6 +265,43 @@ class TestPanelAuth(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertFalse(OwnerService(self.db_path).finance.paid_requests_state()["enabled"])
         self.assertFalse(self.client.get("/health").json()["paid_requests_allowed"])
+    def test_20_project_panel_creates_rotates_and_revokes(self):
+        self.login()
+        page = self.client.get("/activity/projects")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Новый внешний проект", page.text)
+        token = self.csrf("/activity/projects")
+        response = self.client.post(
+            "/activity/projects/create",
+            data={"csrf_token": token, "project_id": "site-a", "name": "Site A",
+                  "scopes": "status.read,task.create", "tools": "crm",
+                  "models": "model-a", "agents": "agent-a", "budget": "500",
+                  "memory": "site-a:private", "confirmed": "1"},
+            headers={"Origin": ORIGIN}, follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Сервисный секрет создан", response.text)
+        self.assertIn("site-a", response.text)
+        token = self.csrf("/activity/projects")
+        rotated = self.client.post(
+            "/activity/projects/rotate",
+            data={"csrf_token": token, "project_id": "site-a", "confirmed": "1"},
+            headers={"Origin": ORIGIN}, follow_redirects=False,
+        )
+        self.assertEqual(rotated.status_code, 200)
+        self.assertIn("Сервисный секрет создан", rotated.text)
+        token = self.csrf("/activity/projects")
+        revoked = self.client.post(
+            "/activity/projects/state",
+            data={"csrf_token": token, "project_id": "site-a",
+                  "action": "revoke", "confirmed": "1"},
+            headers={"Origin": ORIGIN}, follow_redirects=False,
+        )
+        self.assertEqual(revoked.status_code, 303)
+        from src.project_service import ProjectService
+        rows = ProjectService(self.db_path.parent / "integration").status()["projects"]
+        self.assertFalse(rows[0]["active"])
+
 
 if __name__ == "__main__":
     unittest.main()

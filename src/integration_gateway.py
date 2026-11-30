@@ -74,6 +74,12 @@ class IntegrationGateway:
                     updated_at INTEGER NOT NULL
                 ) STRICT"""
             )
+            existing = {row[1] for row in connection.execute("PRAGMA table_info(projects)")}
+            for column in ("models_json", "agents_json"):
+                if column not in existing:
+                    connection.execute(
+                        f"ALTER TABLE projects ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
+                    )
             connection.execute(
                 """CREATE TABLE IF NOT EXISTS project_usage (
                     project_id TEXT PRIMARY KEY NOT NULL,
@@ -100,7 +106,7 @@ class IntegrationGateway:
         return self.vault / (reference + ".dpapi")
 
     def register(self, project_id, name, secret, *, scopes=(), budget_kopecks=0,
-                 memory_scope="", tools=()):
+                 memory_scope="", tools=(), models=(), agents=()):
         project_id = _identifier(project_id, "project id")
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 128:
             raise GatewayError("invalid project name")
@@ -124,6 +130,12 @@ class IntegrationGateway:
         tools = tuple(sorted(set(tools)))
         if any(not isinstance(tool, str) or not _ID.fullmatch(tool) for tool in tools):
             raise GatewayError("invalid tool id")
+        for values, label in ((models, "model"), (agents, "agent")):
+            if isinstance(values, (str, bytes)) or not isinstance(values, (tuple, list)) or len(values) > 128:
+                raise GatewayError("invalid " + label + " list")
+            if any(not isinstance(value, str) or not _ID.fullmatch(value) for value in values):
+                raise GatewayError("invalid " + label + " id")
+        models, agents = tuple(sorted(set(models))), tuple(sorted(set(agents)))
 
         reference = uuid4().hex
         self.vault.mkdir(parents=True, exist_ok=True)
@@ -142,15 +154,17 @@ class IntegrationGateway:
             ).fetchone()
             connection.execute(
                 """INSERT INTO projects(project_id,name,secret_reference,active,scopes,
-                       budget_kopecks,memory_scope,tools,created_at,updated_at)
-                   VALUES (?,?,?,1,?,?,?,?,?,?)
+                       budget_kopecks,memory_scope,tools,models_json,agents_json,created_at,updated_at)
+                   VALUES (?,?,?,1,?,?,?,?,?,?,?,?)
                    ON CONFLICT(project_id) DO UPDATE SET
                      name=excluded.name, secret_reference=excluded.secret_reference,
                      active=1, scopes=excluded.scopes, budget_kopecks=excluded.budget_kopecks,
                      memory_scope=excluded.memory_scope, tools=excluded.tools,
+                     models_json=excluded.models_json, agents_json=excluded.agents_json,
                      updated_at=excluded.updated_at""",
                 (project_id, name.strip(), reference, json.dumps(list(scopes)),
-                 budget_kopecks, memory_scope, json.dumps(list(tools)), now, now),
+                 budget_kopecks, memory_scope, json.dumps(list(tools)),
+                 json.dumps(list(models)), json.dumps(list(agents)), now, now),
             )
         if old and old[0] != reference:
             try:
@@ -233,6 +247,8 @@ class IntegrationGateway:
                 "budget_kopecks": row["budget_kopecks"],
                 "memory_scope": row["memory_scope"],
                 "tools": tuple(json.loads(row["tools"])),
+                "models": tuple(json.loads(row["models_json"])),
+                "agents": tuple(json.loads(row["agents_json"])),
             }
 
     def reserve_budget(self, project_id, amount_kopecks):
@@ -286,13 +302,36 @@ class IntegrationGateway:
         return {"project_id": project_id, "budget_kopecks": row["budget_kopecks"],
                 "spent_kopecks": spent, "remaining_kopecks": row["budget_kopecks"] - spent}
 
+    def set_active(self, project_id, active):
+        project_id = _identifier(project_id, "project id")
+        if type(active) is not bool:
+            raise GatewayError("invalid active flag")
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            changed = connection.execute(
+                "UPDATE projects SET active=?, updated_at=? WHERE project_id=?",
+                (int(active), self._clock(), project_id),
+            ).rowcount
+            if changed != 1:
+                raise GatewayDenied("project not found")
+        return {"project_id": project_id, "active": active}
+
+    def check_connection(self, project_id):
+        project_id = _identifier(project_id, "project id")
+        with closing(self._connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            row = self._project(connection, project_id)
+            self._secret(row)
+        return {"project_id": project_id, "connected": True,
+                "active": True, "memory_scope": row["memory_scope"]}
+
     def list_projects(self):
         self.initialize()
         with closing(self._connect()) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
-                "SELECT project_id,name,active,scopes,budget_kopecks,memory_scope,tools "
-                "FROM projects ORDER BY project_id"
+                "SELECT project_id,name,active,scopes,budget_kopecks,memory_scope,tools,"
+                "models_json,agents_json FROM projects ORDER BY project_id"
             ).fetchall()
         return [dict(row) for row in rows]
 

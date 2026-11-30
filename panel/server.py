@@ -32,6 +32,7 @@ from panel.catalog_forms import (
 )
 
 from src.agent_mailbox import MailboxError
+from src.integration_gateway import GatewayError
 from src.mcp_installer import InstallerError
 from src.owner_ipc import OwnerChannelUnavailable, OwnerClient
 from src.paid_policy import PaidPolicyConflict
@@ -83,6 +84,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     app.state.queue = controller.group("queue")
     app.state.installer = controller.group("installer")
     app.state.mailbox = controller.group("mailbox")
+    app.state.projects = controller.group("projects")
     approvals = controller.group("approvals")
     shutdown = controller.group("shutdown")
     finance = controller.group("finance")
@@ -207,6 +209,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         "statistics": "Статистика", "scores": "Оценки моделей",
         "analytics": "Аналитика", "memory": "Память", "queue": "Очередь выполнения",
         "network": "Локальная сеть", "localhost": "Локальный хост",
+        "projects": "Внешние проекты",
         "approvals": "Согласование расходов",
         "settings": "Настройки", "security": "Безопасность",
     }
@@ -236,6 +239,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                     ("Платные запросы",
                      "Разрешены" if view["paid"]["enabled"] else "Запрещены"),
                 ]
+            elif section == "projects":
+                view = await run_in_threadpool(app.state.projects.status)
             elif section == "security":
                 stopped, state_revision = await run_in_threadpool(shutdown.state)
                 view["stopped"] = stopped
@@ -1336,6 +1341,102 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры операции.", status_code=400)
         return RedirectResponse("/activity/queue", status_code=303)
+
+    def project_lists(value):
+        if not isinstance(value, str) or len(value) > 4096:
+            raise CatalogValidationError("Invalid list")
+        return tuple(item.strip() for item in value.split(",") if item.strip())
+
+    async def projects_page(session, view, new_secret=""):
+        return HTMLResponse(templates.get_template("activity.html").render(
+            title=panel_sections["projects"], sections=panel_sections,
+            current="projects", csrf_token=session.csrf_token, view=view,
+            new_secret=new_secret, unavailable=False,
+        ))
+
+    @app.post("/activity/projects/create")
+    async def project_create(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+        if session is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "project_id", "name", "scopes", "tools", "models",
+                "agents", "budget", "memory", "confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            result = await run_in_threadpool(
+                app.state.projects.create,
+                form["project_id"], form["name"],
+                scopes=project_lists(form["scopes"]),
+                tools=project_lists(form["tools"]),
+                models=project_lists(form["models"]),
+                agents=project_lists(form["agents"]),
+                budget_kopecks=parse_integer(form["budget"], 0, MAX_SQLITE_INTEGER),
+                memory_scope=form["memory"],
+            )
+            view = await run_in_threadpool(app.state.projects.status)
+            return await projects_page(session, view, result["secret"])
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, GatewayError, ValueError):
+            return HTMLResponse("Некорректные параметры проекта.", status_code=400)
+        except Exception:
+            return HTMLResponse("Шлюз проектов недоступен.", status_code=503)
+
+    @app.post("/activity/projects/rotate")
+    async def project_rotate(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+        if session is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({"csrf_token","project_id","confirmed"}))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            result = await run_in_threadpool(app.state.projects.rotate, form["project_id"])
+            view = await run_in_threadpool(app.state.projects.status)
+            return await projects_page(session, view, result["secret"])
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, GatewayError, ValueError):
+            return HTMLResponse("Некорректный проект.", status_code=400)
+        except Exception:
+            return HTMLResponse("Шлюз проектов недоступен.", status_code=503)
+
+    @app.post("/activity/projects/state")
+    async def project_state(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","action","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            if form["action"] == "revoke":
+                await run_in_threadpool(app.state.projects.revoke, form["project_id"])
+            elif form["action"] in {"enable", "disable"}:
+                await run_in_threadpool(app.state.projects.set_active,
+                                        form["project_id"], form["action"] == "enable")
+            else:
+                raise CatalogValidationError("Unknown action")
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, GatewayError, ValueError):
+            return HTMLResponse("Некорректные параметры проекта.", status_code=400)
+        except Exception:
+            return HTMLResponse("Шлюз проектов недоступен.", status_code=503)
+        return RedirectResponse("/activity/projects", status_code=303)
 
     def network_targets(value):
         if not isinstance(value, str) or len(value) > 2048:

@@ -194,6 +194,76 @@
         {% elif current == "network" %}
         <section class="notice"><h2>Задания агентам</h2><p>Очередь заданий временно недоступна.</p></section>
         {% endif %}
+        {% if current == "projects" %}
+        {% if new_secret %}
+        <section class="notice">
+            <h2>Сервисный секрет создан</h2>
+            <p>Скопируйте его сейчас — повторно он не отображается.</p>
+            <code>{{ new_secret }}</code>
+        </section>
+        {% endif %}
+        <section class="notice">
+            <h2>Новый внешний проект</h2>
+            <form method="post" action="/activity/projects/create">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>ID <input name="project_id" maxlength="64" required placeholder="site-a"></label>
+                <label>Название <input name="name" maxlength="128" required></label>
+                <label>Scopes <input name="scopes" placeholder="status.read,task.create"></label>
+                <label>Инструменты <input name="tools" placeholder="crm,email"></label>
+                <label>Модели <input name="models" placeholder="model-a"></label>
+                <label>Агенты <input name="agents" placeholder="agent-a"></label>
+                <label>Бюджет, коп. <input type="number" name="budget" min="0" value="0" required></label>
+                <label>Memory scope <input name="memory" maxlength="128" placeholder="site-a:private"></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю создание</label>
+                <button type="submit">Создать проект</button>
+            </form>
+        </section>
+        <section class="notice table-scroll">
+            <h2>Проекты</h2>
+            {% if view.projects %}
+            <table>
+                <thead><tr><th>ID</th><th>Название</th><th>Статус</th><th>Scopes</th><th>Инструменты</th><th>Модели</th><th>Агенты</th><th>Бюджет, коп.</th><th>Память</th><th>Действия</th></tr></thead>
+                <tbody>
+                {% for project in view.projects %}
+                <tr>
+                    <td><code>{{ project.project_id }}</code></td>
+                    <td>{{ project.name }}</td>
+                    <td>{{ "включён" if project.active else "отключён" }}</td>
+                    <td>{{ project.scopes | join(", ") }}</td>
+                    <td>{{ project.tools | join(", ") }}</td>
+                    <td>{{ project.models | join(", ") }}</td>
+                    <td>{{ project.agents | join(", ") }}</td>
+                    <td>{{ project.budget_kopecks }}</td>
+                    <td>{{ project.memory_scope }}</td>
+                    <td>
+                        <form method="post" action="/activity/projects/state">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ project.project_id }}">
+                            <input type="hidden" name="action" value="{{ 'disable' if project.active else 'enable' }}">
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">{{ "Отключить" if project.active else "Включить" }}</button>
+                        </form>
+                        <form method="post" action="/activity/projects/rotate">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ project.project_id }}">
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">Новый ключ</button>
+                        </form>
+                        <form method="post" action="/activity/projects/state">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ project.project_id }}">
+                            <input type="hidden" name="action" value="revoke">
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">Отозвать</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Проектов пока нет.</p>{% endif %}
+        </section>
+        {% endif %}
         {% if current == "queue" %}
         <section class="notice">
             <h2>Управление очередью</h2>

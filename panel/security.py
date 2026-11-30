@@ -30,7 +30,7 @@ async def security_middleware(request: Request, call_next):
         elif request.method not in {"GET", "HEAD"}:
             allowed = (
                 request.method == "POST"
-                and request.url.path in {"/login", "/logout", "/providers/new", "/providers/edit", "/providers/state", "/providers/backup", "/models/state", "/models/configuration", "/models/tariff", "/activity/security/stop", "/activity/security/resume", "/activity/approvals/decision", "/activity/settings/limit", "/activity/queue/cancel", "/activity/queue/priority", "/activity/network/install", "/activity/network/remove", "/activity/network/assign", "/activity/network/cancel", "/activity/settings/paid"}
+                and request.url.path in {"/login", "/logout", "/providers/new", "/providers/edit", "/providers/state", "/providers/backup", "/models/state", "/models/configuration", "/models/tariff", "/activity/security/stop", "/activity/security/resume", "/activity/approvals/decision", "/activity/settings/limit", "/activity/queue/cancel", "/activity/queue/priority", "/activity/network/install", "/activity/network/remove", "/activity/network/assign", "/activity/network/cancel", "/activity/settings/paid", "/activity/projects/create", "/activity/projects/rotate", "/activity/projects/state"}
             )
 
             if not allowed:
