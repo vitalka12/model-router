@@ -181,7 +181,8 @@ class IntegrationGateway:
             raise GatewayDenied("service secret unavailable") from None
 
     def authorize(self, project_id, *, method, path, timestamp, nonce, body_sha256,
-                  signature, required_scope=None):
+                  signature, required_scope=None, max_requests=None,
+                  window_seconds=60):
         project_id = _identifier(project_id, "project id")
         if method not in {"GET", "POST"} or not isinstance(path, str) or not re.fullmatch(
             r"/v1/[A-Za-z0-9_./-]{1,200}", path
@@ -194,6 +195,11 @@ class IntegrationGateway:
         now = self._clock()
         if abs(now - timestamp) > 60:
             raise GatewayDenied("timestamp outside window")
+        if max_requests is not None and (
+            type(max_requests) is not int or not 1 <= max_requests <= 100000
+            or type(window_seconds) is not int or not 1 <= window_seconds <= 3600
+        ):
+            raise GatewayError("invalid rate limit")
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = self._project(connection, project_id)
@@ -202,6 +208,13 @@ class IntegrationGateway:
                             timestamp=timestamp, nonce=nonce, body_sha256=body_sha256)
             if not hmac.compare_digest(expected, signature):
                 raise GatewayDenied("invalid signature")
+            if max_requests is not None:
+                recent = connection.execute(
+                    "SELECT count(*) FROM nonces WHERE project_id=? AND seen_at>=?",
+                    (project_id, now - window_seconds),
+                ).fetchone()[0]
+                if recent >= max_requests:
+                    raise GatewayDenied("rate limited")
             connection.execute("DELETE FROM nonces WHERE seen_at < ?", (now - 300,))
             try:
                 connection.execute(
