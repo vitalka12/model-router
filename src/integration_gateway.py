@@ -75,6 +75,12 @@ class IntegrationGateway:
                 ) STRICT"""
             )
             connection.execute(
+                """CREATE TABLE IF NOT EXISTS project_usage (
+                    project_id TEXT PRIMARY KEY NOT NULL,
+                    spent_kopecks INTEGER NOT NULL CHECK(spent_kopecks >= 0)
+                ) STRICT"""
+            )
+            connection.execute(
                 """CREATE TABLE IF NOT EXISTS nonces (
                     project_id TEXT NOT NULL,
                     nonce TEXT NOT NULL,
@@ -177,7 +183,9 @@ class IntegrationGateway:
     def authorize(self, project_id, *, method, path, timestamp, nonce, body_sha256,
                   signature, required_scope=None):
         project_id = _identifier(project_id, "project id")
-        if not isinstance(method, str) or not isinstance(path, str) or not path.startswith("/v1/"):
+        if method not in {"GET", "POST"} or not isinstance(path, str) or not re.fullmatch(
+            r"/v1/[A-Za-z0-9_./-]{1,200}", path
+        ):
             raise GatewayError("invalid request target")
         if type(timestamp) is not int or not _NONCE.fullmatch(nonce or ""):
             raise GatewayError("invalid timestamp or nonce")
@@ -213,6 +221,57 @@ class IntegrationGateway:
                 "memory_scope": row["memory_scope"],
                 "tools": tuple(json.loads(row["tools"])),
             }
+
+    def reserve_budget(self, project_id, amount_kopecks):
+        project_id = _identifier(project_id, "project id")
+        if type(amount_kopecks) is not int or not 0 <= amount_kopecks <= 2**63 - 1:
+            raise GatewayError("invalid amount")
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = self._project(connection, project_id)
+            used = connection.execute(
+                "SELECT spent_kopecks FROM project_usage WHERE project_id=?", (project_id,)
+            ).fetchone()
+            spent = used[0] if used else 0
+            if spent + amount_kopecks > row["budget_kopecks"]:
+                raise GatewayDenied("project budget exceeded")
+            connection.execute(
+                "INSERT INTO project_usage(project_id,spent_kopecks) VALUES (?,?) "
+                "ON CONFLICT(project_id) DO UPDATE SET spent_kopecks=?",
+                (project_id, spent + amount_kopecks, spent + amount_kopecks),
+            )
+            return {"project_id": project_id, "reserved": amount_kopecks,
+                    "remaining_kopecks": row["budget_kopecks"] - spent - amount_kopecks}
+
+    def release_budget(self, project_id, amount_kopecks):
+        project_id = _identifier(project_id, "project id")
+        if type(amount_kopecks) is not int or not 0 <= amount_kopecks <= 2**63 - 1:
+            raise GatewayError("invalid amount")
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            used = connection.execute(
+                "SELECT spent_kopecks FROM project_usage WHERE project_id=?", (project_id,)
+            ).fetchone()
+            spent = used[0] if used else 0
+            value = max(0, spent - amount_kopecks)
+            connection.execute(
+                "INSERT INTO project_usage(project_id,spent_kopecks) VALUES (?,?) "
+                "ON CONFLICT(project_id) DO UPDATE SET spent_kopecks=?",
+                (project_id, value, value),
+            )
+            return {"project_id": project_id, "remaining_kopecks": value}
+
+    def budget_status(self, project_id):
+        project_id = _identifier(project_id, "project id")
+        with closing(self._connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            row = self._project(connection, project_id)
+            used = connection.execute(
+                "SELECT spent_kopecks FROM project_usage WHERE project_id=?", (project_id,)
+            ).fetchone()
+        spent = used[0] if used else 0
+        return {"project_id": project_id, "budget_kopecks": row["budget_kopecks"],
+                "spent_kopecks": spent, "remaining_kopecks": row["budget_kopecks"] - spent}
 
     def list_projects(self):
         self.initialize()

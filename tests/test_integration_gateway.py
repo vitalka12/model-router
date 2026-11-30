@@ -78,5 +78,47 @@ class IntegrationGatewayTests(unittest.TestCase):
                                    signature="b" * 64)
 
 
+    def test_06_canonical_target_rejects_injection(self):
+        with self.assertRaises(GatewayError):
+            self.gateway.authorize("cliner24", method="POST", path="/v1/tasks\nGET",
+                                   timestamp=1000, nonce="f" * 32,
+                                   body_sha256="a" * 64, signature="b" * 64)
+        with self.assertRaises(GatewayError):
+            self.gateway.authorize("cliner24", method="DELETE", path="/v1/tasks",
+                                   timestamp=1000, nonce="f" * 32,
+                                   body_sha256="a" * 64, signature="b" * 64)
+
+    def test_07_project_budget_is_enforced_and_released(self):
+        status = self.gateway.budget_status("cliner24")
+        self.assertEqual(status["remaining_kopecks"], 1000)
+        self.gateway.reserve_budget("cliner24", 600)
+        self.assertEqual(self.gateway.budget_status("cliner24")["remaining_kopecks"], 400)
+        with self.assertRaises(GatewayDenied):
+            self.gateway.reserve_budget("cliner24", 500)
+        self.gateway.release_budget("cliner24", 600)
+        self.assertEqual(self.gateway.budget_status("cliner24")["remaining_kopecks"], 1000)
+    def test_08_two_projects_are_isolated(self):
+        other_secret = "other-secret-" + "q" * 32
+        self.gateway.register("site-b", "Site B", other_secret,
+                              scopes=("status.read",), budget_kopecks=10,
+                              memory_scope="site-b:private", tools=())
+        with self.assertRaises(GatewayDenied):
+            self.request(project="site-b", secret=other_secret,
+                         nonce="1" * 32, scope="task.create")
+        with self.assertRaises(GatewayDenied):
+            self.gateway.reserve_budget("site-b", 11)
+        first = self.request(nonce="2" * 32)
+        second = self.gateway.authorize(
+            "site-b", method="POST", path="/v1/tasks", timestamp=1000,
+            nonce="3" * 32, body_sha256="a" * 64,
+            signature=sign(other_secret, project_id="site-b", method="POST",
+                           path="/v1/tasks", timestamp=1000, nonce="3" * 32,
+                           body_sha256="a" * 64),
+            required_scope="status.read",
+        )
+        self.assertNotEqual(first["memory_scope"], second["memory_scope"])
+        self.assertEqual(second["tools"], ())
+
+
 if __name__ == "__main__":
     unittest.main()
