@@ -82,3 +82,17 @@ class ExecutorFinanceTests(unittest.TestCase):
         done = executor.run_once("cliner24", "anna")
         self.assertEqual(done["state"], "failed")
         self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "uncertain")
+
+    def test_actual_cost_over_estimate_is_financial_incident(self):
+        executor = AgentExecutor(
+            self.runtime, lambda *_: {"text": "done", "cost_kopecks": 100},
+            financial=self.bridge, provisioner=self.provisioner,
+            cost_estimator=lambda *_: 50,
+        )
+        self.assertIsNone(executor.run_once("cliner24", "anna"))
+        self.gateway.decide(self.approval, "approved")
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["state"], "failed")
+        self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "uncertain")
+        self.assertTrue(self.finance.get_budget()["financial_lock_active"])
+        self.assertEqual(self.finance.check_budget(1)["reason"], "financial_lock")
