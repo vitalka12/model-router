@@ -18,7 +18,7 @@ class ExecutorError(ValueError):
 
 class AgentExecutor:
     def __init__(self, runtime, model, *, tool_executor=None, supervisor=None,
-                 financial=None, provisioner=None, clock=None):
+                 financial=None, provisioner=None, max_steps=5, clock=None):
         if not callable(model):
             raise ExecutorError("model callable required")
         if tool_executor is not None and not callable(tool_executor):
@@ -26,6 +26,9 @@ class AgentExecutor:
         self.runtime, self.model = runtime, model
         self.tool_executor, self.supervisor = tool_executor, supervisor
         self.financial, self.provisioner = financial, provisioner
+        if type(max_steps) is not int or not 1 <= max_steps <= 32:
+            raise ExecutorError("invalid max steps")
+        self.max_steps = max_steps
         if (financial is None) != (provisioner is None):
             raise ExecutorError("financial bridge and provisioner must be paired")
         self._clock = clock if callable(clock) else lambda: int(time.time())
@@ -75,12 +78,17 @@ class AgentExecutor:
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="dispatch_denied")
             response = self.model(model_id, job["goal"], tuple(agent["tools"]))
-            if not isinstance(response, dict) or "text" not in response:
-                raise ExecutorError("invalid model response")
-            result = {"text": str(response["text"])[:8192], "model_id": model_id,
-                      "tokens": response.get("tokens", {})}
-            tool = response.get("tool")
-            if tool is not None:
+            history, total_cost, steps = [], 0, 0
+            while True:
+                steps += 1
+                if steps > self.max_steps:
+                    raise ExecutorError("tool step limit exceeded")
+                if not isinstance(response, dict) or "text" not in response:
+                    raise ExecutorError("invalid model response")
+                total_cost += response.get("cost_kopecks", 0)
+                tool = response.get("tool")
+                if tool is None:
+                    break
                 if not isinstance(tool, dict) or set(tool) != {"name", "arguments"}:
                     raise ExecutorError("invalid tool call")
                 if tool["name"] not in agent["tools"]:
@@ -89,8 +97,14 @@ class AgentExecutor:
                 if self.tool_executor is None:
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="tool executor unavailable")
-                result["tool_result"] = self.tool_executor(tool["name"], tool["arguments"])
-            cost = response.get("cost_kopecks", 0)
+                tool_result = self.tool_executor(tool["name"], tool["arguments"])
+                history.append({"tool": tool, "result": tool_result})
+                response = self.model(model_id, job["goal"], tuple(agent["tools"]),
+                                      context=list(history))
+            result = {"text": str(response["text"])[:8192], "model_id": model_id,
+                      "tokens": response.get("tokens", {}), "tool_calls": len(history),
+                      "tool_history": history}
+            cost = total_cost
             if self.financial is not None:
                 self.financial.settle(project_id, job["job_id"], cost)
             done = self.runtime.finish(project_id, job["job_id"], actor=agent_id,
@@ -99,6 +113,12 @@ class AgentExecutor:
                 self.supervisor(project_id, agent_id, done)
             return done
         except Exception as error:
+            if self.financial is not None:
+                try:
+                    if self.financial.state(project_id, job["job_id"]) == "dispatched":
+                        self.financial.recover(project_id, job["job_id"])
+                except Exception:
+                    pass
             try:
                 return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                            error=type(error).__name__)

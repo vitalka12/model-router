@@ -18,10 +18,12 @@ class AgentExecutorTests(unittest.TestCase):
 
     def test_01_synthetic_model_and_tool(self):
         calls = []
-        def model(model_id, goal, tools):
+        def model(model_id, goal, tools, context=None):
             calls.append((model_id, goal, tools))
-            return {"text": "result:" + goal, "tool": {"name": "crm", "arguments": {"q": 1}},
-                    "cost_kopecks": 10}
+            if context is None:
+                return {"text": "need tool", "tool": {"name": "crm", "arguments": {"q": 1}},
+                        "cost_kopecks": 5}
+            return {"text": "result:" + goal, "cost_kopecks": 5}
         def tool(name, arguments):
             return {"name": name, "ok": True}
         executor = AgentExecutor(self.runtime, model, tool_executor=tool)
@@ -30,9 +32,9 @@ class AgentExecutorTests(unittest.TestCase):
         self.assertEqual(done["state"], "done")
         self.assertEqual(done["cost_kopecks"], 10)
         import json
-        self.assertEqual(json.loads(done["result"])["tool_result"], {"name": "crm", "ok": True})
+        self.assertEqual(json.loads(done["result"])["tool_calls"], 1)
         self.assertEqual(self.runtime.get_agent("cliner24", "anna")["spent_kopecks"], 10)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
 
     def test_02_tool_denied_and_budget(self):
         def model(model_id, goal, tools):
