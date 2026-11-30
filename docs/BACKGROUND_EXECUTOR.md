@@ -33,11 +33,12 @@ cd C:\Users\jigan\MODEL-ROUTER
 $env:MODEL_ROUTER_DB_PATH = "C:\Users\jigan\MODEL-ROUTER\data\acceptance\router.sqlite3"
 $env:MODEL_ROUTER_RUNTIME_DIR = "C:\Users\jigan\MODEL-ROUTER\data\acceptance\agents-runtime"
 $env:MODEL_ROUTER_RUNNER_DIR = "C:\Users\jigan\MODEL-ROUTER\data\acceptance\agents-runner"
-.\.venv\Scripts\python.exe scripts\run_local_panel.py --db $env:MODEL_ROUTER_DB_PATH --password-path C:\Users\jigan\MODEL-ROUTER\data\acceptance\panel_owner.hash
+.\.venv\Scripts\python.exe scripts\run_local_panel.py --db $env:MODEL_ROUTER_DB_PATH --password-path C:\Users\jigan\MODEL-ROUTER\data\panel_owner.hash
 ```
 
-Панель: <http://127.0.0.1:8765>. Пароль и хеш создаются заранее командой из
-`docs/LOCAL_ACCEPTANCE_GUIDE.md`; сам пароль в документ и Git не попадает.
+Панель: <http://127.0.0.1:8765>. Используется существующий хеш пароля владельца;
+сам пароль в документ и Git не попадает. Если нужен отдельный хеш для приёмки,
+создайте его командой из `docs/LOCAL_ACCEPTANCE_GUIDE.md`.
 
 Для рабочей БД заменяйте путь только после резервной копии и разрешения
 владельца. Панель не публикуется в сеть.
