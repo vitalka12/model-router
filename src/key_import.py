@@ -77,6 +77,41 @@ def import_provider_key(database, vault, provider_id, *, replace=False,
     return store.provider_key_status(provider_id)
 
 
+def store_provider_key_value(database, vault, provider_id, value, *, replace=False,
+                             expected_revision=None):
+    """Store a key entered by the owner in the local panel.
+
+    The caller must already be authenticated as the local owner. The value is
+    validated, encrypted with DPAPI and never returned or logged.
+    """
+    if not isinstance(provider_id, str) or not _PROVIDER.fullmatch(provider_id):
+        raise KeyImportError("invalid provider id")
+    if not isinstance(replace, bool):
+        raise KeyImportError("invalid replace flag")
+    secret = _key(value)
+    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+                        directory=Path(vault))
+    if not store.is_available():
+        raise KeyImportError("Windows DPAPI is unavailable")
+    try:
+        status = store.provider_key_status(provider_id)
+        if status["archived"]:
+            raise KeyImportError("provider is archived")
+        if status["status"] != "absent" and not replace:
+            raise KeyImportError("key already present; use replace")
+        if replace:
+            store.replace_secret(provider_id, secret, expected_revision=expected_revision)
+        else:
+            store.save_secret(provider_id, secret, expected_revision=expected_revision)
+    except KeyError:
+        raise KeyImportError("provider not found") from None
+    except SecretStoreUnavailableError:
+        raise KeyImportError("protected storage is unavailable") from None
+    finally:
+        secret = None
+    return store.provider_key_status(provider_id)
+
+
 def provider_key_status(database, vault, provider_id):
     if not isinstance(provider_id, str) or not _PROVIDER.fullmatch(provider_id):
         raise KeyImportError("invalid provider id")

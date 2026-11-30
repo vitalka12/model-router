@@ -54,6 +54,21 @@ class OwnerIPCTests(unittest.TestCase):
             client.set_daily_limit(day, 110000, 80000)
         self.assertEqual(client.get_budget()["limit_kopecks"], 90000)
 
+    def test_employee_and_timeweb_owner_commands(self):
+        client = OwnerClient(self.service.handle_packet)
+        employees = client.group("employees")
+        employees.memory_save("cliner24", "project", "shared fact")
+        self.assertEqual(employees.memory_list("cliner24", "project")[0]["content"], "shared fact")
+        message = employees.send_owner_message("cliner24", "group", "hello team")
+        self.assertEqual(message["recipient"], "group")
+        self.assertEqual(employees.chat("cliner24")[0]["body"], "hello team")
+        view = employees.status("cliner24")
+        self.assertIn("messages", view)
+        self.assertIn("stats", view)
+        timeweb = client.group("timeweb").status()
+        self.assertTrue(timeweb["synthetic"])
+        self.assertIn("comparison", timeweb)
+
     def test_real_owner_pipe_round_trip(self):
         import win32api
         import win32con

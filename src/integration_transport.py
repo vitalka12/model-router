@@ -193,7 +193,7 @@ def serve_unix_socket(endpoint, path, *, max_requests=100):
     return Server(path, Handler)
 
 
-def serve_named_pipe(endpoint, name, caller_sid, *, max_connections=100):
+def serve_named_pipe(endpoint, name, caller_sid, *, max_connections=100, ready=None):
     """Message-mode Windows named pipe adapter using the existing ACL helper."""
     from src.executor_ipc import _serve_pipe
     process = make_http_process(endpoint)
@@ -205,5 +205,5 @@ def serve_named_pipe(endpoint, name, caller_sid, *, max_connections=100):
             status, payload = 400, {"error": {"code": "INVALID_REQUEST"}}
         return json.dumps({"status": status, **payload}, ensure_ascii=False).encode("utf-8")
 
-    return _serve_pipe(name, caller_sid, handler, None,
+    return _serve_pipe(name, caller_sid, handler, ready,
                        max_connections=max_connections)

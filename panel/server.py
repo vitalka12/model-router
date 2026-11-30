@@ -33,6 +33,7 @@ from panel.catalog_forms import (
 
 from src.agent_mailbox import MailboxError
 from src.integration_gateway import GatewayError
+from src.key_import import KeyImportError
 from src.mcp_installer import InstallerError
 from src.owner_ipc import OwnerChannelUnavailable, OwnerClient
 from src.paid_policy import PaidPolicyConflict
@@ -212,6 +213,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         "network": "Локальная сеть", "localhost": "Локальный хост",
         "projects": "Внешние проекты", "employees": "ИИ-сотрудники",
         "approvals": "Согласование расходов",
+        "timeweb": "Timeweb AI Gateway",
         "settings": "Настройки", "security": "Безопасность",
     }
 
@@ -245,6 +247,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             elif section == "employees":
                 project = request.query_params.get("project", "cliner24")
                 view = await run_in_threadpool(app.state.employees.status, project)
+            elif section == "timeweb":
+                view = await run_in_threadpool(app.state.timeweb.status)
             elif section == "security":
                 stopped, state_revision = await run_in_threadpool(shutdown.state)
                 view["stopped"] = stopped
@@ -276,6 +280,13 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                     "partial": "Установка завершена с ошибками. Проверьте таблицу конфигураций.",
                     "assigned": "Задание поставлено в очередь. Агент заберёт его инструментом claim_agent_task.",
                     "cancelled": "Задание отменено.",
+                }.get(request.query_params.get("flash", ""), "")
+            elif section == "timeweb":
+                flash = {
+                    "checked": "Синтетическая проверка подключения выполнена. Реальный запрос не отправлялся.",
+                    "imported": "Модели добавлены как неактивные и непроверенные. Активируйте их вручную.",
+                    "tariff": "Тариф сохранён в копейках за 1000 токенов.",
+                    "selected": "Автоматический выбор выполнен без исполнения запроса.",
                 }.get(request.query_params.get("flash", ""), "")
         except Exception:
             status = 503
@@ -1141,7 +1152,34 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             return provider_state_error("Некорректный идентификатор.", 400)
         except KeyError:
             return provider_state_error("Провайдер не найден.", 404)
-        return HTMLResponse(templates.get_template("provider_key.html").render(provider=status))
+        return HTMLResponse(templates.get_template("provider_key.html").render(
+            provider=status, csrf_token=session.csrf_token))
+
+    @app.post("/providers/key")
+    async def provider_key_save(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+        if session is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","provider_id","key","replace","confirmed",
+            }), max_bytes=65536)
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            provider_id = CatalogManagementService.validate_id(form["provider_id"])
+            replace = form["replace"] == "1"
+            await run_in_threadpool(keys.import_key, provider_id, form["key"], replace)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError, KeyImportError):
+            return HTMLResponse("Ключ не сохранён. Проверьте провайдера, формат и признак замены.",
+                                status_code=400)
+        except Exception:
+            return HTMLResponse("Защищённое хранилище ключей недоступно.", status_code=503)
+        return RedirectResponse("/providers/key?provider_id=" + provider_id, status_code=303)
 
     @app.get("/activity/finance/operation")
     async def financial_operation(request: Request):
@@ -1590,7 +1628,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         try:
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","project_id","agent_id","models","tools","budget",
-                "max_steps","max_tool_calls","max_seconds","max_tokens","confirmed",
+                "max_steps","max_tool_calls","max_seconds","max_tokens","scopes","confirmed",
             }))
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
@@ -1604,6 +1642,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 max_tool_calls=parse_integer(form["max_tool_calls"], 0, 128),
                 max_seconds=parse_integer(form["max_seconds"], 1, 86400),
                 max_tokens=parse_integer(form["max_tokens"], 0, MAX_SQLITE_INTEGER),
+                scopes=project_lists(form["scopes"]),
             )
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
@@ -1657,6 +1696,270 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         except Exception:
             return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/parallel")
+    async def employee_parallel(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","value","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.set_parallel, form["project_id"],
+                                    parse_integer(form["value"], 1, 64))
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректная параллельность.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/memory/save")
+    async def employee_memory_save(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","scope_key","content","confirmed",
+            }), max_bytes=65536)
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.memory_save, form["project_id"],
+                                    form["scope_key"], form["content"])
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректная запись памяти.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/memory/update")
+    async def employee_memory_update(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","memory_id","content","confirmed",
+            }), max_bytes=65536)
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.memory_update, form["project_id"],
+                                    parse_integer(form["memory_id"], 1, MAX_SQLITE_INTEGER),
+                                    form["content"])
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректная запись памяти.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/memory/delete")
+    async def employee_memory_delete(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","memory_id","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.memory_delete, form["project_id"],
+                                    parse_integer(form["memory_id"], 1, MAX_SQLITE_INTEGER))
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректная запись памяти.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/message")
+    async def employee_message(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","recipient","body","confirmed",
+            }), max_bytes=65536)
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.send_owner_message,
+                                    form["project_id"], form["recipient"], form["body"])
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректное сообщение.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/message/task")
+    async def employee_message_task(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","message_id","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.create_task_from_message,
+                                    form["project_id"],
+                                    parse_integer(form["message_id"], 1, MAX_SQLITE_INTEGER))
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректное сообщение.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/dispatch")
+    async def employee_dispatch(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.dispatch_inbox, form["project_id"])
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/timeweb/check")
+    async def timeweb_check(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","provider_id","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            provider_id = CatalogManagementService.validate_id(form["provider_id"])
+            await run_in_threadpool(app.state.timeweb.check, provider_id)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Проверка подключения не удалась.", status_code=400)
+        except Exception:
+            return HTMLResponse("Timeweb Gateway недоступен.", status_code=503)
+        return RedirectResponse("/activity/timeweb?flash=checked", status_code=303)
+
+    @app.post("/activity/timeweb/import")
+    async def timeweb_import(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","provider_id","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            provider_id = CatalogManagementService.validate_id(form["provider_id"])
+            await run_in_threadpool(app.state.timeweb.import_models, provider_id)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError, KeyError):
+            return HTMLResponse("Каталог моделей недоступен.", status_code=400)
+        except Exception:
+            return HTMLResponse("Timeweb Gateway недоступен.", status_code=503)
+        return RedirectResponse("/activity/timeweb?flash=imported", status_code=303)
+
+    @app.post("/activity/timeweb/tariff")
+    async def timeweb_tariff(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","model_id","input_per_million","output_per_million","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            model_id = CatalogManagementService.validate_id(form["model_id"])
+            await run_in_threadpool(
+                app.state.timeweb.set_tariff, model_id,
+                parse_integer(form["input_per_million"], 0, MAX_SQLITE_INTEGER),
+                parse_integer(form["output_per_million"], 0, MAX_SQLITE_INTEGER),
+            )
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError, KeyError):
+            return HTMLResponse("Некорректный тариф.", status_code=400)
+        except Exception:
+            return HTMLResponse("Timeweb Gateway недоступен.", status_code=503)
+        return RedirectResponse("/activity/timeweb?flash=tariff", status_code=303)
+
+    @app.post("/activity/timeweb/select")
+    async def timeweb_select(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","complexity","input_tokens","output_tokens","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            complexity = form["complexity"]
+            if complexity not in {"L1", "L2", "L3", "L4", "L5"}:
+                raise CatalogValidationError("invalid complexity")
+            await run_in_threadpool(
+                app.state.timeweb.select, complexity,
+                parse_integer(form["input_tokens"], 0, MAX_SQLITE_INTEGER),
+                parse_integer(form["output_tokens"], 0, MAX_SQLITE_INTEGER),
+            )
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры выбора.", status_code=400)
+        except Exception:
+            return HTMLResponse("Timeweb Gateway недоступен.", status_code=503)
+        return RedirectResponse("/activity/timeweb?flash=selected", status_code=303)
 
     @app.post("/logout")
     async def logout(request: Request):

@@ -30,7 +30,7 @@ async def security_middleware(request: Request, call_next):
         elif request.method not in {"GET", "HEAD"}:
             allowed = (
                 request.method == "POST"
-                and request.url.path in {"/login", "/logout", "/providers/new", "/providers/edit", "/providers/state", "/providers/backup", "/models/state", "/models/configuration", "/models/tariff", "/activity/security/stop", "/activity/security/resume", "/activity/approvals/decision", "/activity/settings/limit", "/activity/queue/cancel", "/activity/queue/priority", "/activity/network/install", "/activity/network/remove", "/activity/network/assign", "/activity/network/cancel", "/activity/settings/paid", "/activity/projects/create", "/activity/projects/rotate", "/activity/projects/state", "/activity/employees/create", "/activity/employees/update", "/activity/employees/state", "/activity/employees/cancel"}
+                and request.url.path in {"/login", "/logout", "/providers/new", "/providers/edit", "/providers/state", "/providers/backup", "/models/state", "/models/configuration", "/models/tariff", "/providers/key", "/activity/security/stop", "/activity/security/resume", "/activity/approvals/decision", "/activity/settings/limit", "/activity/queue/cancel", "/activity/queue/priority", "/activity/network/install", "/activity/network/remove", "/activity/network/assign", "/activity/network/cancel", "/activity/settings/paid", "/activity/projects/create", "/activity/projects/rotate", "/activity/projects/state", "/activity/employees/create", "/activity/employees/update", "/activity/employees/state", "/activity/employees/cancel", "/activity/employees/parallel", "/activity/employees/memory/save", "/activity/employees/memory/update", "/activity/employees/memory/delete", "/activity/employees/message", "/activity/employees/message/task", "/activity/employees/dispatch", "/activity/timeweb/check", "/activity/timeweb/import", "/activity/timeweb/tariff", "/activity/timeweb/select"}
             )
 
             if not allowed:
@@ -62,8 +62,13 @@ async def security_middleware(request: Request, call_next):
                     length = -1
 
                 max_length = (
-                    65536 if request.url.path == "/activity/network/assign"
-                    else 4096
+                    65536 if request.url.path in {
+                        "/activity/network/assign",
+                        "/providers/key",
+                        "/activity/employees/memory/save",
+                        "/activity/employees/memory/update",
+                        "/activity/employees/message",
+                    } else 4096
                 )
 
                 if not 0 <= length <= max_length:

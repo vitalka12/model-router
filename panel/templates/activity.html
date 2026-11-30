@@ -365,6 +365,285 @@
             </table>
             {% else %}<p>Задач пока нет.</p>{% endif %}
         </section>
+        <section class="notice">
+            <h2>Параллельность и обработка сообщений</h2>
+            <form method="post" action="/activity/employees/parallel">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <label>Параллельных задач (1–{{ view.max_parallel }})
+                    <input type="number" name="value" min="1" max="{{ view.max_parallel }}" value="{{ view.parallel }}" required></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю</label>
+                <button type="submit">Сохранить</button>
+            </form>
+            <form method="post" action="/activity/employees/dispatch">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Создать задачи из входящих сообщений</button>
+            </form>
+        </section>
+        <section class="notice">
+            <h2>Чаты</h2>
+            <form method="post" action="/activity/employees/message">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <label>Получатель
+                    <select name="recipient" required>
+                        <option value="group">Групповой чат</option>
+                        {% for name in view.agent_names %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+                    </select></label>
+                <label>Сообщение <textarea name="body" maxlength="8192" required></textarea></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю</label>
+                <button type="submit">Отправить от владельца</button>
+            </form>
+            {% if view.messages %}
+            <div class="table-scroll">
+            <table>
+                <thead><tr><th>ID</th><th>От</th><th>Кому</th><th>Текст</th><th>Статус</th><th>Задача</th><th>Действие</th></tr></thead>
+                <tbody>
+                {% for message in view.messages %}
+                <tr>
+                    <td>{{ message.message_id }}</td>
+                    <td>{{ message.sender }}</td>
+                    <td>{{ message.recipient }}</td>
+                    <td>{{ message.body }}</td>
+                    <td>{{ message.status }}</td>
+                    <td>{{ message.job_id or "—" }}</td>
+                    <td>
+                        {% if message.status == "sent" and message.recipient != "group" %}
+                        <form method="post" action="/activity/employees/message/task">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                            <input type="hidden" name="message_id" value="{{ message.message_id }}">
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">Создать задачу</button>
+                        </form>
+                        {% else %}—{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            </div>
+            {% else %}<p>Сообщений пока нет.</p>{% endif %}
+        </section>
+        <section class="notice">
+            <h2>Память</h2>
+            <form method="post" action="/activity/employees/memory/save">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <label>Область <input name="scope_key" placeholder="agent:anna или project" maxlength="128" required></label>
+                <label>Запись <textarea name="content" maxlength="8192" required></textarea></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю</label>
+                <button type="submit">Добавить запись</button>
+            </form>
+            {% if view.memory %}
+            <div class="table-scroll">
+            <table>
+                <thead><tr><th>ID</th><th>Область</th><th>Содержание</th><th>Изменить</th><th>Удалить</th></tr></thead>
+                <tbody>
+                {% for item in view.memory %}
+                <tr>
+                    <td>{{ item.memory_id }}</td>
+                    <td>{{ item.scope_key }}</td>
+                    <td>{{ item.content }}</td>
+                    <td>
+                        <form method="post" action="/activity/employees/memory/update">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                            <input type="hidden" name="memory_id" value="{{ item.memory_id }}">
+                            <input name="content" value="{{ item.content }}" maxlength="8192" required>
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">Сохранить</button>
+                        </form>
+                    </td>
+                    <td>
+                        <form method="post" action="/activity/employees/memory/delete">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                            <input type="hidden" name="memory_id" value="{{ item.memory_id }}">
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">Удалить</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            </div>
+            {% else %}<p>Записей памяти пока нет.</p>{% endif %}
+        </section>
+        <section class="notice table-scroll">
+            <h2>Расходы и токены</h2>
+            {% if view.stats %}
+            <table>
+                <thead><tr><th>Сотрудник</th><th>Задач</th><th>Успешно</th><th>Ошибок</th><th>Расход, коп.</th><th>Токены</th></tr></thead>
+                <tbody>
+                {% for item in view.stats %}
+                <tr>
+                    <td>{{ item.agent_id }}</td>
+                    <td>{{ item.jobs }}</td>
+                    <td>{{ item.done }}</td>
+                    <td>{{ item.failed }}</td>
+                    <td>{{ item.cost_kopecks }}</td>
+                    <td>{{ item.tokens if item.tokens is not none else "н/д" }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Статистики пока нет.</p>{% endif %}
+        </section>
+        <section class="notice table-scroll">
+            <h2>История делегирования</h2>
+            {% if view.delegations %}
+            <table>
+                <thead><tr><th>Задача</th><th>Сотрудник</th><th>Родительская задача</th><th>Состояние</th><th>Цель</th></tr></thead>
+                <tbody>
+                {% for item in view.delegations %}
+                <tr><td>{{ item.job_id }}</td><td>{{ item.agent_id }}</td><td>{{ item.parent_job }}</td><td>{{ item.state }}</td><td>{{ item.goal }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Делегирований пока нет.</p>{% endif %}
+        </section>
+        <section class="notice table-scroll">
+            <h2>Вызовы инструментов</h2>
+            {% if view.tool_history %}
+            <table>
+                <thead><tr><th>Задача</th><th>Сотрудник</th><th>Вызовов</th><th>История</th></tr></thead>
+                <tbody>
+                {% for item in view.tool_history %}
+                <tr><td>{{ item.job_id }}</td><td>{{ item.agent_id }}</td><td>{{ item.tool_calls }}</td><td>{{ item.tool_history }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Вызовов инструментов пока нет.</p>{% endif %}
+        </section>
+        <section class="notice table-scroll">
+            <h2>Результаты задач</h2>
+            {% if view.results %}
+            <table>
+                <thead><tr><th>Задача</th><th>Сотрудник</th><th>Результат</th><th>Токены</th><th>Расход, коп.</th></tr></thead>
+                <tbody>
+                {% for job in view.results %}
+                <tr>
+                    <td>{{ job.job_id }}</td>
+                    <td>{{ job.agent_id }}</td>
+                    <td>{{ job.result_text or "—" }}</td>
+                    <td>{{ job.tokens if job.tokens is not none else "н/д" }}</td>
+                    <td>{{ job.cost_kopecks }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Завершённых задач пока нет.</p>{% endif %}
+        </section>
+        <section class="notice">
+            <h2>Настройки прав</h2>
+            {% for agent in view.agents %}
+            <form method="post" action="/activity/employees/update">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <input type="hidden" name="agent_id" value="{{ agent.agent_id }}">
+                <input type="hidden" name="models" value="{{ agent.models | join(',') }}">
+                <input type="hidden" name="tools" value="{{ agent.tools | join(',') }}">
+                <input type="hidden" name="budget" value="{{ agent.budget_kopecks }}">
+                <input type="hidden" name="max_steps" value="{{ agent.max_steps }}">
+                <input type="hidden" name="max_tool_calls" value="{{ agent.max_tool_calls }}">
+                <input type="hidden" name="max_seconds" value="{{ agent.max_seconds }}">
+                <input type="hidden" name="max_tokens" value="{{ agent.max_tokens }}">
+                <strong>{{ agent.agent_id }}</strong>
+                <label>Полномочия <input name="scopes" value="{{ agent.scopes | join(',') }}" maxlength="1024"></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю</label>
+                <button type="submit">Сохранить права</button>
+            </form>
+            {% endfor %}
+        </section>
+        {% endif %}
+        {% if current == "timeweb" %}
+        <section class="notice">
+            <h2>Timeweb AI Gateway · синтетический режим</h2>
+            <p>Base URL: <code>{{ view.base_url }}</code>. Проверки используют синтетические HTTP-ответы; реальный ключ и сеть не задействуются.</p>
+            <p>Ключ добавляется на странице провайдера «Ключ» и хранится только в Windows DPAPI.</p>
+        </section>
+        <section class="notice">
+            <h2>Провайдер</h2>
+            {% if view.providers %}
+            <table>
+                <thead><tr><th>ID</th><th>Название</th><th>Протокол</th><th>Активен</th><th>Проверен</th><th>Ключ</th></tr></thead>
+                <tbody>
+                {% for provider in view.providers %}
+                <tr>
+                    <td><code>{{ provider.provider_id }}</code></td>
+                    <td>{{ provider.name }}</td>
+                    <td>{{ provider.protocol }}</td>
+                    <td>{{ "да" if provider.is_active else "нет" }}</td>
+                    <td>{{ "да" if provider.verified else "нет" }}</td>
+                    <td>{{ "есть" if provider.has_api_key else "нет" }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Провайдеров пока нет.</p>{% endif %}
+            <form method="post" action="/activity/timeweb/check">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Провайдер <input name="provider_id" value="timeweb" maxlength="64" required></label>
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Проверить подключение</button>
+            </form>
+            <form method="post" action="/activity/timeweb/import">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Провайдер <input name="provider_id" value="timeweb" maxlength="64" required></label>
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Получить каталог моделей</button>
+            </form>
+        </section>
+        <section class="notice table-scroll">
+            <h2>Сравнение провайдеров</h2>
+            {% if view.comparison %}
+            <table>
+                <thead><tr><th>Модель</th><th>Провайдер</th><th>Уровень</th><th>Активна</th><th>Проверена</th><th>Пример стоимости, коп.</th></tr></thead>
+                <tbody>
+                {% for item in view.comparison %}
+                <tr>
+                    <td><code>{{ item.model_id }}</code></td>
+                    <td>{{ item.provider_id }}</td>
+                    <td>{{ item.complexity_level }}</td>
+                    <td>{{ "да" if item.active else "нет" }}</td>
+                    <td>{{ "да" if item.verified else "нет" }}</td>
+                    <td>{{ item.sample_cost_kopecks if item.sample_cost_kopecks is not none else "н/д" }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Моделей пока нет.</p>{% endif %}
+            <form method="post" action="/activity/timeweb/tariff">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Модель
+                    <select name="model_id" required>
+                        {% for model in view.models %}<option value="{{ model.model_id }}">{{ model.model_id }}</option>{% endfor %}
+                    </select></label>
+                <label>Вход, коп. за 1M <input type="number" name="input_per_million" min="0" required></label>
+                <label>Выход, коп. за 1M <input type="number" name="output_per_million" min="0" required></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю</label>
+                <button type="submit">Сохранить тариф</button>
+            </form>
+        </section>
+        <section class="notice">
+            <h2>Автоматический выбор модели</h2>
+            <form method="post" action="/activity/timeweb/select">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Уровень
+                    <select name="complexity">
+                        {% for level in ["L1","L2","L3","L4","L5"] %}<option value="{{ level }}">{{ level }}</option>{% endfor %}
+                    </select></label>
+                <label>Входные токены <input type="number" name="input_tokens" min="0" value="1000" required></label>
+                <label>Выходные токены <input type="number" name="output_tokens" min="0" value="500" required></label>
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Подобрать модель</button>
+            </form>
+            <p>Подбор только планирует. Исполнение и оплата не разрешаются.</p>
+        </section>
         {% endif %}
         {% if current == "queue" %}
         <section class="notice">

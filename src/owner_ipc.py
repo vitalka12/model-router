@@ -39,7 +39,8 @@ _READ = {
     "installer": {"status"},
     "mailbox": {"status"},
     "projects": {"status", "budget", "check"},
-    "employees": {"status"},
+    "employees": {"status", "memory_list", "chat"},
+    "timeweb": {"status"},
 }
 _WRITE = {
     "catalog_management": {
@@ -49,11 +50,15 @@ _WRITE = {
     "approvals": {"decide"},
     "shutdown": {"trigger", "resume"},
     "finance": {"set_daily_limit", "set_paid_requests"},
+    "keys": {"import_key"},
     "queue": {"recover", "cancel", "set_priority"},
     "installer": {"apply", "remove"},
     "mailbox": {"assign", "cancel"},
     "projects": {"create", "rotate", "revoke", "set_active"},
-    "employees": {"create", "update", "set_active", "cancel_job"},
+    "employees": {"create", "update", "set_active", "cancel_job", "set_parallel",
+                    "memory_save", "memory_update", "memory_delete",
+                    "send_owner_message", "create_task_from_message", "dispatch_inbox"},
+    "timeweb": {"check", "import_models", "set_tariff", "select"},
 }
 _ERRORS = {
     cls.__name__: cls for cls in (CatalogValidationError, CatalogNotFoundError, CatalogKeyBindingError,
@@ -154,6 +159,7 @@ class OwnerService:
         from src.employee_service import EmployeeService
         from src.queue_service import QueueService
         from src.shutdown import EmergencyShutdown
+        from src.timeweb_gateway import TimewebService
         from src.transfer_service import TransferService
 
         dashboard = DashboardService(
@@ -198,6 +204,7 @@ class OwnerService:
                 os.environ.get("MODEL_ROUTER_RUNTIME_DIR")
                 or Path(db_path).parent / "agents-runtime"
             ),
+            "timeweb": TimewebService(db_path),
         }
 
     def get_budget(self):
@@ -220,6 +227,18 @@ class OwnerService:
             raise KeyError("operation")
         row = rows[0]
         return {key: row[key] for key in ("operation_id", "operation_type", "result_code", "financial_date_msk")}
+
+    def import_key(self, provider_id, value, replace=False):
+        """Owner-panel key import. Only metadata is returned."""
+        from src.finance import validate_identifier
+        from src.key_import import store_provider_key_value
+        validate_identifier(provider_id, "provider_id")
+        if type(replace) is not bool:
+            raise ValueError("invalid replace flag")
+        vault = (os.environ.get("MODEL_ROUTER_KEY_VAULT")
+                 or Path(self.db.db_path).parent / "key-vault")
+        return store_provider_key_value(self.db.path, vault, provider_id, value,
+                                        replace=replace)
 
     def provider_key_status(self, provider_id):
         from src.finance import validate_identifier

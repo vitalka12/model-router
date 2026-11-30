@@ -1,16 +1,27 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
 from src.integration_gateway import GatewayDenied, IntegrationGateway, sign
-from src.integration_transport import IntegrationEndpoint, canonical_body, make_http_process
+from src.integration_transport import (
+    IntegrationEndpoint, canonical_body, make_http_process, serve_named_pipe,
+)
+
+
+def _pipe_server(name, sid, directory, ready):
+    gateway = IntegrationGateway(directory, clock=lambda: 1000)
+    gateway.initialize()
+    endpoint = IntegrationEndpoint(gateway, clock=lambda: 1000, rate_limit=10)
+    serve_named_pipe(endpoint, name, sid, max_connections=1, ready=ready)
 
 
 class TransportTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.directory = directory
         self.clock = [1000]
         self.gateway = IntegrationGateway(directory.name, clock=lambda: self.clock[0])
         self.gateway.initialize()
@@ -77,3 +88,75 @@ class TransportTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         status, _ = process({}, b"{bad")
         self.assertEqual(status, 400)
+
+    def test_05_real_http_loopback(self):
+        import http.client
+        import threading
+        from src.integration_transport import serve_http
+
+        server = serve_http(self.endpoint, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            self.assertEqual(server.server_address[0], "127.0.0.1")
+            envelope = self.envelope(nonce="7" * 32)
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                connection.request("POST", "/v1/tasks", body=json.dumps(envelope),
+                                   headers={"Content-Type": "application/json"})
+                response = connection.getresponse()
+                payload = json.loads(response.read())
+            finally:
+                connection.close()
+            self.assertEqual(response.status, 200)
+            self.assertTrue(payload["ok"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
+    @unittest.skipUnless(os.name == "nt", "Windows named pipe required")
+    def test_06_real_named_pipe_round_trip(self):
+        import multiprocessing
+        from uuid import uuid4
+
+        import win32api
+        import win32con
+        import win32file
+        import win32security
+
+        from src.executor_ipc import _PIPE_CLIENT_ACCESS, _pipe_io
+
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                               win32con.TOKEN_QUERY)
+        try:
+            sid = win32security.ConvertSidToStringSid(
+                win32security.GetTokenInformation(token, win32security.TokenUser)[0])
+        finally:
+            token.Close()
+        name = "model-router-owner-" + uuid4().hex
+        context = multiprocessing.get_context("spawn")
+        ready = context.Event()
+        process = context.Process(target=_pipe_server,
+                                  args=(name, sid, self.directory.name, ready))
+        process.start()
+        try:
+            self.assertTrue(ready.wait(10))
+            client = win32file.CreateFile(
+                "\\\\.\\pipe\\" + name, _PIPE_CLIENT_ACCESS, 0, None, 3, 0x40110000, None)
+            try:
+                envelope = self.envelope(nonce="9" * 32)
+                _pipe_io(client, json.dumps(envelope).encode(), 5000, reading=False)
+                response = _pipe_io(client, 65536, 5000, reading=True)
+            finally:
+                client.Close()
+            payload = json.loads(response)
+            self.assertEqual(payload["status"], 200)
+            self.assertTrue(payload["ok"])
+            process.join(10)
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(5)
+            process.close()

@@ -8,6 +8,7 @@ stays in FinanceController/ApprovalGateway and is not duplicated here.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import inspect
 import threading
 import time
 
@@ -19,7 +20,7 @@ class ExecutorError(ValueError):
 class AgentExecutor:
     def __init__(self, runtime, model, *, tool_executor=None, supervisor=None,
                  financial=None, provisioner=None, cost_estimator=None,
-                 max_steps=5, clock=None):
+                 max_steps=5, clock=None, context_builder=None, remember_results=True):
         if not callable(model):
             raise ExecutorError("model callable required")
         if tool_executor is not None and not callable(tool_executor):
@@ -35,7 +36,21 @@ class AgentExecutor:
         self.cost_estimator = cost_estimator or (lambda *_: 0)
         if (financial is None) != (provisioner is None):
             raise ExecutorError("financial bridge and provisioner must be paired")
+        if context_builder is not None and not callable(context_builder):
+            raise ExecutorError("context builder must be callable")
+        self.context_builder = context_builder
+        self.remember_results = bool(remember_results)
         self._clock = clock if callable(clock) else lambda: int(time.time())
+        try:
+            self._accepts_memory = "memory" in inspect.signature(model).parameters
+        except (TypeError, ValueError):
+            self._accepts_memory = False
+
+    def _model(self, model_id, goal, tools, history, memory):
+        kwargs = {"context": list(history)} if history else {}
+        if memory and self._accepts_memory:
+            kwargs["memory"] = memory
+        return self.model(model_id, goal, tools, **kwargs)
 
     def run_once(self, project_id, agent_id):
         try:
@@ -81,8 +96,10 @@ class AgentExecutor:
                 if not self.financial.dispatch(project_id, job["job_id"], context["request_bytes"]):
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="dispatch_denied")
+            context = self.context_builder(project_id, agent, job) if self.context_builder else None
+            memory_text = context["text"] if context and context.get("text") else None
             history, total_cost, steps, step_index = [], 0, 0, 0
-            tool_calls, total_tokens = 0, 0
+            tool_calls, total_tokens, usage_totals = 0, 0, {}
             started = self._clock()
             limit_steps = min(self.max_steps, agent.get("max_steps", self.max_steps))
             while True:
@@ -91,22 +108,29 @@ class AgentExecutor:
                     raise ExecutorError("tool step limit exceeded")
                 if self._clock() - started > agent.get("max_seconds", 300):
                     raise ExecutorError("task time limit exceeded")
+                current = self.runtime.get_agent(project_id, agent_id)
+                if not current["active"]:
+                    return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
+                                               error="agent revoked")
+                if model_id not in current["models"]:
+                    return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
+                                               error="model revoked")
+                agent = current
                 estimate = self.cost_estimator(model_id, job["goal"]) if self.financial is not None else 0
                 if self.financial is not None:
                     self.financial.record_step(project_id, job["job_id"],
                                                step_index, estimate)
-                if step_index == 0:
-                    response = self.model(model_id, job["goal"], tuple(agent["tools"]))
-                else:
-                    response = self.model(model_id, job["goal"], tuple(agent["tools"]),
-                                          context=list(history))
+                response = self._model(model_id, job["goal"], tuple(agent["tools"]),
+                                       history, memory_text)
                 if not isinstance(response, dict) or "text" not in response:
                     raise ExecutorError("invalid model response")
                 step_cost = response.get("cost_kopecks", 0)
                 tokens = response.get("tokens", {})
                 if isinstance(tokens, dict):
-                    total_tokens += sum(value for value in tokens.values()
-                                        if type(value) is int)
+                    for name, value in tokens.items():
+                        if type(value) is int:
+                            usage_totals[name] = usage_totals.get(name, 0) + value
+                    total_tokens = sum(usage_totals.values())
                     if total_tokens > agent.get("max_tokens", 0):
                         raise ExecutorError("token limit exceeded")
                 if self.financial is not None and step_cost > estimate:
@@ -130,13 +154,25 @@ class AgentExecutor:
                 tool_result = self.tool_executor(tool["name"], tool["arguments"])
                 history.append({"tool": tool, "result": tool_result})
             result = {"text": str(response["text"])[:8192], "model_id": model_id,
-                      "tokens": response.get("tokens", {}), "tool_calls": len(history),
+                      "tokens": dict(usage_totals), "tool_calls": len(history),
                       "tool_history": history}
             cost = total_cost
             if self.financial is not None:
                 self.financial.settle(project_id, job["job_id"], cost)
             done = self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                        result=result, cost_kopecks=cost)
+            if self.remember_results and result["text"]:
+                try:
+                    self.runtime.remember(project_id, f"agent:{agent_id}",
+                                          f"{job['goal'][:200]} => {result['text'][:600]}",
+                                          actor=agent_id)
+                except Exception:
+                    pass
+            try:
+                self.runtime.reply_to_job(project_id, job["job_id"], result["text"][:4000],
+                                          actor=agent_id)
+            except Exception:
+                pass
             if self.supervisor is not None:
                 self.supervisor(project_id, agent_id, done)
             return done
