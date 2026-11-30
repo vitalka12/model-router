@@ -74,6 +74,7 @@ class EmployeeService:
             "tool_history": tools,
             "results": [job for job in jobs if job["state"] == "done"],
             "stats": self.runtime.usage(project_id),
+            "model_stats": self.runtime.usage_by_model(project_id),
             "parallel": self.runtime.get_parallel(project_id),
             "max_parallel": self.runtime.max_parallel,
             "agent_names": sorted(by_id),

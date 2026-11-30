@@ -806,3 +806,7 @@ Agent Executor теперь выполняет цикл model → tool → resul
 `router_mcp/http_transport.py` использует официальный Streamable HTTP FastMCP, запрещает не-loopback host. Реальный локальный тест поднимает uvicorn на 127.0.0.1 и проходит initialize/list_tools/call_tool клиентом MCP. Для Integration Gateway добавлены реальные loopback HTTP и Windows named pipe round-trip тесты.
 
 Проверки: `tests.test_mcp_streamable_http` 2/2, `tests.test_integration_transport` 6/6.
+
+## 30.11.2026 — финальная локальная регрессия
+
+Добавлены расходы по моделям (задачи, копейки, известные токены; неизвестная модель выделена отдельно) и отображение времени сообщений. Итоговая локальная регрессия: 962 теста, 961 успешный, 0 ошибок, 1 прежний пропуск Windows symlink, 142.034 секунды. Реальные платные API, ключи, рабочая БД, инфраструктура, main, develop и CLINER24-prod-copy не изменялись. Инструкция подключения — `docs/CLINER24_RU_CONNECTION.md`.

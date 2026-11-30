@@ -772,6 +772,40 @@ class AgentRuntime:
                     item["token_jobs"] += 1
         return list(agents.values())
 
+    def usage_by_model(self, project_id):
+        project_id = _id(project_id, "project")
+        with closing(self._db()) as c:
+            rows = c.execute("SELECT cost_kopecks,result FROM jobs WHERE project_id=?",
+                             (project_id,)).fetchall()
+        models, unknown = {}, {"model_id": None, "jobs": 0, "cost_kopecks": 0,
+                               "tokens": None, "token_jobs": 0}
+        for row in rows:
+            result = None
+            if row["result"]:
+                try:
+                    result = json.loads(row["result"])
+                except ValueError:
+                    result = None
+            model_id = result.get("model_id") if isinstance(result, dict) else None
+            if not isinstance(model_id, str) or not model_id:
+                item = unknown
+            else:
+                item = models.setdefault(model_id, {
+                    "model_id": model_id, "jobs": 0, "cost_kopecks": 0,
+                    "tokens": None, "token_jobs": 0,
+                })
+            item["jobs"] += 1
+            item["cost_kopecks"] += row["cost_kopecks"]
+            tokens = result.get("tokens") if isinstance(result, dict) else None
+            if isinstance(tokens, dict) and tokens:
+                item["tokens"] = (item["tokens"] or 0) + sum(
+                    value for value in tokens.values() if type(value) is int)
+                item["token_jobs"] += 1
+        result = list(models.values())
+        if unknown["jobs"]:
+            result.append(unknown)
+        return result
+
     def get_parallel(self, project_id):
         project_id = _id(project_id, "project")
         with closing(self._db()) as c:

@@ -495,6 +495,24 @@
             {% else %}<p>Статистики пока нет.</p>{% endif %}
         </section>
         <section class="notice table-scroll">
+            <h2>Расходы по моделям</h2>
+            {% if view.model_stats %}
+            <table>
+                <thead><tr><th>Модель</th><th>Задач</th><th>Расход, коп.</th><th>Токены</th></tr></thead>
+                <tbody>
+                {% for item in view.model_stats %}
+                <tr>
+                    <td>{{ item.model_id or "модель неизвестна" }}</td>
+                    <td>{{ item.jobs }}</td>
+                    <td>{{ item.cost_kopecks }}</td>
+                    <td>{{ item.tokens if item.tokens is not none else "н/д" }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Расходов по моделям пока нет.</p>{% endif %}
+        </section>
+        <section class="notice table-scroll">
             <h2>История делегирования</h2>
             {% if view.delegations %}
             <table>

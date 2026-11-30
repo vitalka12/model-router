@@ -120,6 +120,9 @@ class AcceptanceFlowTests(unittest.TestCase):
         self.assertEqual(stats["anna"]["tokens"], 40)
         self.assertEqual(stats["worker"]["tokens"], 65)
         self.assertGreater(stats["anna"]["cost_kopecks"], 0)
+        model_stats = {row["model_id"]: row for row in view["model_stats"]}
+        self.assertEqual(model_stats["m1"]["cost_kopecks"], 30)
+        self.assertEqual(model_stats["m1"]["tokens"], 105)
 
         group = self.runtime.send_message("cliner24", "anna", "group", "team status")
         self.assertTrue(any(row["message_id"] == group["message_id"]
