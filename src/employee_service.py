@@ -27,6 +27,9 @@ class EmployeeService:
             budget_kopecks=budget_kopecks, temporary=temporary, ttl_seconds=ttl_seconds,
         )
 
+    def update(self, project_id, agent_id, **limits):
+        return self.runtime.update_agent(project_id, agent_id, **limits)
+
     def set_active(self, project_id, agent_id, active):
         return self.runtime.set_status(project_id, agent_id, active)
 

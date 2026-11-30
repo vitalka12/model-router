@@ -770,3 +770,9 @@ Agent Executor теперь выполняет цикл model → tool → resul
 Если фактическая стоимость шага превышает предварительно зарезервированную оценку, вызов не проводится к settle: bridge переводит операцию в `uncertain`, FinanceController создаёт финансовую блокировку, дальнейшие платные операции блокируются до сверки владельцем. Добавлен тест: оценка 50, факт 100 → job failed, bridge uncertain, `financial_lock_active`, `check_budget` возвращает `financial_lock`.
 
 Проверки: `tests.test_executor_finance` 3/3.
+
+## 30.11.2026 — редактирование сотрудников и лимиты
+
+Добавлены настраиваемые лимиты агента: max_steps, max_tool_calls, max_seconds, max_tokens. Executor применяет их до шага, по времени, накопленным токенам и вызовам инструментов; превышение останавливает задачу. Добавлен `AgentRuntime.update_agent` с проверкой parent subset и бюджета; панель `/activity/employees` получила форму редактирования моделей, инструментов, бюджета и лимитов. Все изменения выполняются серверно через `employees.update`.
+
+Проверки: runtime 5/5, Anna 3/3, executor 3/3, executor-finance 3/3, employee 2/2, panel auth 23/23.

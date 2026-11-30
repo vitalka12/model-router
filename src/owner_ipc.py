@@ -53,7 +53,7 @@ _WRITE = {
     "installer": {"apply", "remove"},
     "mailbox": {"assign", "cancel"},
     "projects": {"create", "rotate", "revoke", "set_active"},
-    "employees": {"create", "set_active", "cancel_job"},
+    "employees": {"create", "update", "set_active", "cancel_job"},
 }
 _ERRORS = {
     cls.__name__: cls for cls in (CatalogValidationError, CatalogNotFoundError, CatalogKeyBindingError,

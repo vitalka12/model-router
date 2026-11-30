@@ -56,7 +56,16 @@ class AgentRuntime:
                 role TEXT NOT NULL, models TEXT NOT NULL, tools TEXT NOT NULL,
                 budget_kopecks INTEGER NOT NULL, spent_kopecks INTEGER NOT NULL DEFAULT 0,
                 depth INTEGER NOT NULL, temporary INTEGER NOT NULL, status TEXT NOT NULL,
-                expires_at INTEGER, created_at INTEGER NOT NULL) STRICT""")
+                expires_at INTEGER, max_steps INTEGER NOT NULL DEFAULT 5,
+                max_tool_calls INTEGER NOT NULL DEFAULT 10,
+                max_seconds INTEGER NOT NULL DEFAULT 300,
+                max_tokens INTEGER NOT NULL DEFAULT 100000,
+                created_at INTEGER NOT NULL) STRICT""")
+            existing = {row[1] for row in c.execute("PRAGMA table_info(agents)")}
+            for column, default in (("max_steps", 5), ("max_tool_calls", 10),
+                                    ("max_seconds", 300), ("max_tokens", 100000)):
+                if column not in existing:
+                    c.execute(f"ALTER TABLE agents ADD COLUMN {column} INTEGER NOT NULL DEFAULT {default}")
             c.execute("""CREATE TABLE IF NOT EXISTS jobs(
                 job_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, agent_id TEXT NOT NULL,
                 parent_job TEXT, goal TEXT NOT NULL, state TEXT NOT NULL,
@@ -82,7 +91,8 @@ class AgentRuntime:
                   (project, actor, action, job, detail, now))
 
     def register_agent(self, agent_id, project_id, role, *, actor="owner", parent_id=None,
-                       models=(), tools=(), budget_kopecks=0, temporary=False, ttl_seconds=None):
+                       models=(), tools=(), budget_kopecks=0, temporary=False, ttl_seconds=None,
+                       max_steps=5, max_tool_calls=10, max_seconds=300, max_tokens=100000):
         agent_id, project_id, role = _id(agent_id, "agent"), _id(project_id, "project"), _id(role, "role")
         models, tools = _list(models, "models"), _list(tools, "tools")
         if type(budget_kopecks) is not int or budget_kopecks < 0:
@@ -91,6 +101,12 @@ class AgentRuntime:
             raise RuntimeError_("invalid temporary flag")
         if ttl_seconds is not None and (type(ttl_seconds) is not int or not 30 <= ttl_seconds <= 86400):
             raise RuntimeError_("invalid ttl")
+        for value, name, low, high in ((max_steps, "steps", 1, 32),
+                                       (max_tool_calls, "tool calls", 0, 128),
+                                       (max_seconds, "seconds", 1, 86400),
+                                       (max_tokens, "tokens", 0, 2**63 - 1)):
+            if type(value) is not int or not low <= value <= high:
+                raise RuntimeError_("invalid " + name)
         now = self._clock()
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
@@ -115,11 +131,12 @@ class AgentRuntime:
             expires = now + ttl_seconds if ttl_seconds is not None else None
             try:
                 c.execute("""INSERT INTO agents(agent_id,project_id,parent_id,role,models,tools,
-                    budget_kopecks,spent_kopecks,depth,temporary,status,expires_at,created_at)
-                    VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?)""",
+                    budget_kopecks,spent_kopecks,depth,temporary,status,expires_at,
+                    max_steps,max_tool_calls,max_seconds,max_tokens,created_at)
+                    VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)""",
                     (agent_id, project_id, parent_id, role, json.dumps(list(models)),
                      json.dumps(list(tools)), budget_kopecks, depth, int(temporary),
-                     "active", expires, now))
+                     "active", expires, max_steps, max_tool_calls, max_seconds, max_tokens, now))
             except sqlite3.IntegrityError:
                 raise RuntimeError_("agent already exists") from None
             self._audit(c, project_id, actor, "agent_register", None, role, now)
@@ -137,6 +154,50 @@ class AgentRuntime:
         result["active"] = result["status"] == "active" and (
             result["expires_at"] is None or result["expires_at"] > self._clock())
         return result
+
+    def update_agent(self, project_id, agent_id, *, models=None, tools=None,
+                     budget_kopecks=None, max_steps=None, max_tool_calls=None,
+                     max_seconds=None, max_tokens=None):
+        project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT * FROM agents WHERE project_id=? AND agent_id=?",
+                            (project_id, agent_id)).fetchone()
+            if row is None:
+                raise RuntimeError_("agent not found")
+            parent = (c.execute("SELECT * FROM agents WHERE agent_id=? AND project_id=?",
+                                (row["parent_id"], project_id)).fetchone()
+                      if row["parent_id"] else None)
+            models = json.loads(row["models"]) if models is None else _list(models, "models")
+            tools = json.loads(row["tools"]) if tools is None else _list(tools, "tools")
+            budget = row["budget_kopecks"] if budget_kopecks is None else budget_kopecks
+            if type(budget) is not int or budget < row["spent_kopecks"]:
+                raise RuntimeError_("invalid budget")
+            if parent is not None and (
+                not set(models) <= set(json.loads(parent["models"]))
+                or not set(tools) <= set(json.loads(parent["tools"]))
+                or budget > parent["budget_kopecks"] - parent["spent_kopecks"]
+            ):
+                raise RuntimeError_("parent scope exceeded")
+            values = {
+                "max_steps": row["max_steps"] if max_steps is None else max_steps,
+                "max_tool_calls": row["max_tool_calls"] if max_tool_calls is None else max_tool_calls,
+                "max_seconds": row["max_seconds"] if max_seconds is None else max_seconds,
+                "max_tokens": row["max_tokens"] if max_tokens is None else max_tokens,
+            }
+            for value, name, low, high in ((values["max_steps"], "steps", 1, 32),
+                                           (values["max_tool_calls"], "tool calls", 0, 128),
+                                           (values["max_seconds"], "seconds", 1, 86400),
+                                           (values["max_tokens"], "tokens", 0, 2**63 - 1)):
+                if type(value) is not int or not low <= value <= high:
+                    raise RuntimeError_("invalid " + name)
+            c.execute("""UPDATE agents SET models=?,tools=?,budget_kopecks=?,max_steps=?,
+                max_tool_calls=?,max_seconds=?,max_tokens=? WHERE project_id=? AND agent_id=?""",
+                (json.dumps(list(models)), json.dumps(list(tools)), budget,
+                 values["max_steps"], values["max_tool_calls"], values["max_seconds"],
+                 values["max_tokens"], project_id, agent_id))
+            self._audit(c, project_id, "owner", "agent_update", None, agent_id, self._clock())
+        return self.get_agent(project_id, agent_id)
 
     def list_agents(self, project_id):
         project_id = _id(project_id, "project")

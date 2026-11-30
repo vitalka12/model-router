@@ -314,6 +314,26 @@
             </table>
             {% else %}<p>Сотрудников пока нет.</p>{% endif %}
         </section>
+        <section class="notice">
+            <h2>Настройки сотрудников</h2>
+            {% for agent in view.agents %}
+            <form method="post" action="/activity/employees/update">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <input type="hidden" name="agent_id" value="{{ agent.agent_id }}">
+                <strong>{{ agent.agent_id }}</strong>
+                <label>Модели <input name="models" value="{{ agent.models | join(',') }}"></label>
+                <label>Инструменты <input name="tools" value="{{ agent.tools | join(',') }}"></label>
+                <label>Бюджет <input type="number" name="budget" min="0" value="{{ agent.budget_kopecks }}"></label>
+                <label>Шаги <input type="number" name="max_steps" min="1" max="32" value="{{ agent.max_steps }}"></label>
+                <label>Вызовы <input type="number" name="max_tool_calls" min="0" max="128" value="{{ agent.max_tool_calls }}"></label>
+                <label>Секунды <input type="number" name="max_seconds" min="1" max="86400" value="{{ agent.max_seconds }}"></label>
+                <label>Токены <input type="number" name="max_tokens" min="0" value="{{ agent.max_tokens }}"></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю</label>
+                <button type="submit">Сохранить</button>
+            </form>
+            {% endfor %}
+        </section>
         <section class="notice table-scroll">
             <h2>Задачи</h2>
             {% if view.jobs %}

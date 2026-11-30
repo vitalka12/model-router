@@ -1582,6 +1582,37 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
+    @app.post("/activity/employees/update")
+    async def employee_update(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","agent_id","models","tools","budget",
+                "max_steps","max_tool_calls","max_seconds","max_tokens","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(
+                app.state.employees.update, form["project_id"], form["agent_id"],
+                models=project_lists(form["models"]), tools=project_lists(form["tools"]),
+                budget_kopecks=parse_integer(form["budget"], 0, MAX_SQLITE_INTEGER),
+                max_steps=parse_integer(form["max_steps"], 1, 32),
+                max_tool_calls=parse_integer(form["max_tool_calls"], 0, 128),
+                max_seconds=parse_integer(form["max_seconds"], 1, 86400),
+                max_tokens=parse_integer(form["max_tokens"], 0, MAX_SQLITE_INTEGER),
+            )
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры сотрудника.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
     @app.post("/activity/employees/state")
     async def employee_state(request: Request):
         token = request.cookies.get(COOKIE_NAME)

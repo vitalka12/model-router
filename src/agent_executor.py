@@ -82,10 +82,15 @@ class AgentExecutor:
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="dispatch_denied")
             history, total_cost, steps, step_index = [], 0, 0, 0
+            tool_calls, total_tokens = 0, 0
+            started = self._clock()
+            limit_steps = min(self.max_steps, agent.get("max_steps", self.max_steps))
             while True:
                 steps += 1
-                if steps > self.max_steps:
+                if steps > limit_steps:
                     raise ExecutorError("tool step limit exceeded")
+                if self._clock() - started > agent.get("max_seconds", 300):
+                    raise ExecutorError("task time limit exceeded")
                 estimate = self.cost_estimator(model_id, job["goal"]) if self.financial is not None else 0
                 if self.financial is not None:
                     self.financial.record_step(project_id, job["job_id"],
@@ -98,6 +103,12 @@ class AgentExecutor:
                 if not isinstance(response, dict) or "text" not in response:
                     raise ExecutorError("invalid model response")
                 step_cost = response.get("cost_kopecks", 0)
+                tokens = response.get("tokens", {})
+                if isinstance(tokens, dict):
+                    total_tokens += sum(value for value in tokens.values()
+                                        if type(value) is int)
+                    if total_tokens > agent.get("max_tokens", 0):
+                        raise ExecutorError("token limit exceeded")
                 if self.financial is not None and step_cost > estimate:
                     raise ExecutorError("step cost exceeds reserved estimate")
                 total_cost += step_cost
@@ -113,6 +124,9 @@ class AgentExecutor:
                 if self.tool_executor is None:
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="tool executor unavailable")
+                tool_calls += 1
+                if tool_calls > agent.get("max_tool_calls", 0):
+                    raise ExecutorError("tool call limit exceeded")
                 tool_result = self.tool_executor(tool["name"], tool["arguments"])
                 history.append({"tool": tool, "result": tool_result})
             result = {"text": str(response["text"])[:8192], "model_id": model_id,
