@@ -98,6 +98,45 @@ def panel_error(message, *, status_code=400, title="Ошибка",
     )
 
 
+async def error_page_middleware(request, call_next):
+    """Render short plain-text HTML errors as a normal panel page."""
+    response = await call_next(request)
+    if request.method == "HEAD" or response.status_code < 400:
+        return response
+    content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "text/html":
+        return response
+    if hasattr(response, "body"):
+        body = response.body
+    else:
+        body = b"".join([chunk async for chunk in response.body_iterator])
+    if not body or len(body) > 2048:
+        headers = {k: v for k, v in response.headers.items()
+                   if k.lower() != "content-length"}
+        return HTMLResponse(content=body, status_code=response.status_code,
+                            headers=headers)
+    stripped = body.lstrip()
+    if stripped[:9].lower() == b"<!doctype" or stripped[:5].lower() == b"<html":
+        headers = {k: v for k, v in response.headers.items()
+                   if k.lower() != "content-length"}
+        return HTMLResponse(content=body, status_code=response.status_code,
+                            headers=headers)
+    path = request.url.path
+    if path.startswith("/providers"):
+        back_url = "/providers"
+    elif path.startswith("/activity/"):
+        back_url = "/activity/" + path.split("/")[2]
+    else:
+        back_url = "/"
+    try:
+        message = body.decode("utf-8")
+    except UnicodeError:
+        message = "Операция отклонена."
+    return panel_error(message.strip()[:500], status_code=response.status_code,
+                       title="Ошибка панели", back_url=back_url,
+                       back_label="Назад")
+
+
 def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     app = FastAPI(
         title="MODEL ROUTER",
@@ -129,6 +168,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     async def controller_unavailable(request, error):
         return HTMLResponse("Контроллер владельца недоступен.", status_code=503)
 
+    app.middleware("http")(error_page_middleware)
     app.middleware("http")(security_middleware)
 
     app.mount(

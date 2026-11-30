@@ -174,6 +174,17 @@ class PanelKeyTests(unittest.TestCase):
         self.assertNotIn(key, response.text)
         self.assertEqual(self.store().get_secret(PROVIDER), key)
 
+    def test_10_plain_errors_are_panel_pages(self):
+        response = self.client.post("/activity/employees/create", data={
+            "csrf_token": "wrong", "project_id": "cliner24",
+            "agent_id": "x", "role": "agent", "parent_id": "", "models": "",
+            "tools": "", "budget": "0", "ttl": "", "confirmed": "1",
+        }, headers={"Origin": ORIGIN})
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("<!DOCTYPE html>", response.text)
+        self.assertIn("Invalid CSRF token", response.text)
+        self.assertIn('href="/activity/employees"', response.text)
+
     def test_06_key_not_in_logs_or_reports(self):
         key = "sk-test-log-private"
         self.post({"key": key, "replace": "", "confirmed": "1"})
