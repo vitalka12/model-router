@@ -714,3 +714,11 @@ MCP получил пять инструментов: `assign_agent_task`, `clai
 Добавлен `src/agent_executor.py`: автоматический claim задач, проверка активного сотрудника и выданных моделей, вызов синтетической модели, проверка инструмента по списку агента, синтетический tool executor, учёт стоимости в бюджете агента, повторные попытки через runtime, уведомление руководителя, параллельный запуск и восстановление зависших задач (`recover`). Реальные провайдеры не вызываются.
 
 Проверки: `tests.test_agent_executor` 3/3 и `tests.test_agent_runtime` 5/5: выполнение и инструмент, запрет инструмента с повтором до failed, изоляция проектов. Финансовый контроллер пока не подключён к executor: стоимость synthetic-модели нулевая или ограничена бюджетом агента.
+
+## 30.11.2026 — финансовый контракт Agent Runtime
+
+Добавлен `src/agent_finance.py`: durable outbox связывает job_id с task_id, attempt_id, approval_id, reservation_id и request_id. Один вызов модели проходит через уже одобренный ApprovalGateway, `reserve_simulation`, финальный `_claim_simulation`, затем settle/release/mark_uncertain через существующий FinanceController. Состояния: reserved, dispatched, settled, released, uncertain; повторный prepare идемпотентен, повторный dispatch не создаёт новую операцию.
+
+Recovery: reserved освобождается, dispatched переводится в uncertain, settled восстанавливается без повторного обращения. Отдельная БД-outbox не разделяет транзакцию с финансовой БД; согласование идёт по детерминированным идентификаторам.
+
+Проверки: `tests.test_agent_finance` 4/4: prepare→dispatch→settle, release до отправки, uncertain после отправки, идемпотентность и изоляция. Executor пока не вызывает bridge автоматически; это следующий блок.
