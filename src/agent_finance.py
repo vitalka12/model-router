@@ -109,12 +109,24 @@ class AgentFinanceBridge:
     def recover(self, project_id, job_id):
         row = self._row(project_id, job_id)
         if row["state"] == "reserved":
-            result = self.finance._finish_simulation(
-                "release", row["reservation_id"], row["approval_id"],
-            )
-            if not result.get("released"):
-                raise FinanceBridgeError("release failed")
-            state = "released"
+            with closing(self.finance._db.connect()) as connection:
+                dispatched = self.finance._simulation_dispatch_day(
+                    connection, row["request_id"]
+                ) is not None
+            if dispatched:
+                result = self.finance._finish_simulation(
+                    "mark_uncertain", row["reservation_id"], row["approval_id"],
+                )
+                if not result.get("uncertain"):
+                    raise FinanceBridgeError("uncertain transition failed")
+                state = "uncertain"
+            else:
+                result = self.finance._finish_simulation(
+                    "release", row["reservation_id"], row["approval_id"],
+                )
+                if not result.get("released"):
+                    raise FinanceBridgeError("release failed")
+                state = "released"
         elif row["state"] == "dispatched":
             result = self.finance._finish_simulation(
                 "mark_uncertain", row["reservation_id"], row["approval_id"],

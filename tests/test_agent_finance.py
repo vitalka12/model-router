@@ -74,3 +74,11 @@ class AgentFinanceTests(unittest.TestCase):
         self.assertEqual(again["state"], "reserved")
         with self.assertRaises(FinanceBridgeError):
             self.bridge._row("other", "job-1")
+
+    def test_05_dispatch_marker_wins_over_reserved_outbox(self):
+        row = self.prepare()
+        self.assertTrue(self.finance._claim_simulation(row["request_id"], b"request"))
+        self.assertEqual(self.bridge.recover("cliner24", "job-1"), "uncertain")
+        with self.db.transaction() as c:
+            self.assertEqual(c.execute("SELECT status FROM reservations WHERE reservation_id=?",
+                                       (row["reservation_id"],)).fetchone()[0], "uncertain")
