@@ -62,8 +62,7 @@ class EmployeeService:
         ]
         messages = [_message_view(row) for row in self.runtime.list_messages(project_id, limit=50)]
         messages.reverse()
-        memory = [dict(row, content=row["content"][:1000])
-                  for row in self.runtime.list_memory(project_id)][:100]
+        memory = self.runtime.list_memory(project_id)[:20]
         return {
             "project_id": project_id,
             "agents": agents,
