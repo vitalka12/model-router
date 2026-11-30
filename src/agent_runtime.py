@@ -270,6 +270,19 @@ class AgentRuntime:
             self._audit(c, project_id, actor, "job_cancel", job_id, None, now)
         return self.get_job(project_id, job_id)
 
+    def recover(self, project_id, *, older_than=300):
+        project_id = _id(project_id, "project")
+        now = self._clock()
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            changed = c.execute(
+                """UPDATE jobs SET state='queued', error='recovered', updated_at=?
+                   WHERE project_id=? AND state='running' AND updated_at<=?""",
+                (now, project_id, now - older_than),
+            ).rowcount
+            self._audit(c, project_id, "system", "job_recover", None, str(changed), now)
+        return changed
+
     def actions(self, project_id, limit=100):
         project_id = _id(project_id, "project")
         with closing(self._db()) as c:
