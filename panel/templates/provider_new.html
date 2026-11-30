@@ -1,0 +1,152 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
+    <title>Добавление провайдера — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand">MODEL ROUTER</div>
+        <nav>
+            <div><a href="/">Главная</a></div>
+            <div class="active">
+                <a href="/providers">Провайдеры</a>
+            </div>
+            <div><a href="/models">Модели</a></div>
+            <div>Задачи</div>
+            <div>Ошибки</div>
+            <div>Подтверждения</div>
+            <div>Финансы</div>
+            <div>Статистика</div>
+            <div>Безопасность</div>
+            <div>Настройки</div>
+        </nav>
+    </aside>
+
+    <main>
+        <header>
+            <div>
+                <h1>Добавление провайдера</h1>
+                <p class="muted">
+                    Регистрация нового поставщика ИИ-моделей
+                </p>
+            </div>
+        </header>
+
+        {% if error %}
+        <div class="warning-banner">{{ error }}</div>
+        {% endif %}
+
+        <section class="notice">
+            <form method="post"
+                  action="/providers/new"
+                  class="management-form">
+
+                <input type="hidden"
+                       name="csrf_token"
+                       value="{{ csrf_token }}">
+
+                <label>
+                    Идентификатор провайдера
+                    <input name="provider_id"
+                           placeholder="my-provider"
+                           pattern="[a-z0-9][a-z0-9_\-]{0,63}"
+                           maxlength="64"
+                           required>
+                </label>
+
+                <label>
+                    Название
+                    <input name="name"
+                           maxlength="128"
+                           required>
+                </label>
+
+                <label>
+                    Протокол
+                    <select name="protocol" required>
+                        <option value="openai_responses">OpenAI Responses</option>
+                        <option value="openai_compatible">
+                            OpenAI Compatible
+                        </option>
+                        <option value="anthropic_messages">
+                            Anthropic Messages
+                        </option>
+                        <option value="google_gemini">
+                            Google Gemini
+                        </option>
+                        <option value="ollama">
+                            Ollama
+                        </option>
+                        <option value="builtin">
+                            Встроенный провайдер
+                        </option>
+                    </select>
+                </label>
+
+                <label>
+                    Базовый адрес API
+                    <input name="base_url"
+                           type="url"
+                           maxlength="1024"
+                           placeholder="https://api.example.com/v1">
+                </label>
+
+                <p class="muted">
+                    Для встроенного провайдера оставьте адрес пустым.
+                    Не вводите API-ключи или токены в адрес.
+                </p>
+
+                <label>
+                    Приоритет
+                    <input name="priority"
+                           type="number"
+                           min="0"
+                           max="1000000"
+                           value="0"
+                           required>
+                </label>
+
+                <label class="checkbox-label">
+                    <input type="checkbox"
+                           name="allow_local"
+                           value="1">
+                    Разрешить локальный адрес Ollama
+                </label>
+
+                <div class="system-row">
+                    <span>Начальный статус</span>
+                    <strong>Отключён</strong>
+                </div>
+
+                <div class="system-row">
+                    <span>Подтверждение</span>
+                    <strong>Не подтверждён</strong>
+                </div>
+
+                <div class="system-row">
+                    <span>Платные запросы</span>
+                    <strong class="bad">Запрещены</strong>
+                </div>
+
+                <div class="header-actions">
+                    <a class="refresh-button"
+                       href="/providers">Отмена</a>
+
+                    <button type="submit">
+                        Создать провайдера
+                    </button>
+                </div>
+            </form>
+        </section>
+
+        <footer class="page-footer">
+            MODEL ROUTER · Этап 07.4.3.1
+        </footer>
+    </main>
+</body>
+</html>

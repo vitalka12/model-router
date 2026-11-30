@@ -1,0 +1,58 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
+    <title>Ошибка конфигурации — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand">MODEL ROUTER</div>
+
+        <nav>
+            <div><a href="/">Главная</a></div>
+            <div class="active">
+                <a href="/providers">Провайдеры</a>
+            </div>
+            <div><a href="/models">Модели</a></div>
+            <div>Задачи</div>
+            <div>Ошибки</div>
+            <div>Подтверждения</div>
+            <div>Финансы</div>
+            <div>Статистика</div>
+            <div>Безопасность</div>
+            <div>Настройки</div>
+        </nav>
+    </aside>
+
+    <main>
+        <header>
+            <div>
+                <h1>Ошибка конфигурации</h1>
+                <p class="muted">
+                    Управление каталогом провайдеров
+                </p>
+            </div>
+        </header>
+
+        <section class="notice">
+            <div class="form-error" role="alert">
+                <strong>Изменения не сохранены</strong>
+                <p>{{ error }}</p>
+            </div>
+
+            <a class="refresh-button"
+               href="/providers">
+                Вернуться к провайдерам
+            </a>
+        </section>
+
+        <footer class="page-footer">
+            MODEL ROUTER · Этап 07.4.3.2
+        </footer>
+    </main>
+</body>
+</html>

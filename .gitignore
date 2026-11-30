@@ -1,0 +1,66 @@
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+*.dpapi
+secrets*
+config/config.yaml
+.mcp.json
+
+# Local data, databases and owner material
+data/
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.sql
+
+# Backups and archives
+*.zip
+*.zip.sha256
+backup_*/
+*.bak
+*.bak_*
+*.backup
+
+# Python
+.venv/
+.venv_backup/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE and local tool settings
+.vscode/
+.idea/
+*.code-workspace
+.claude/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+.~*
+*_test_results.txt
+test_results*.txt
+test_run_*.txt
+stage*_tests.txt
+stage*preliminary*.txt
+database_source.txt
+requirements_before_stage07.txt
+*.pid
+
+# OS metadata
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -1,0 +1,171 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
+    <title>Управление провайдером — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand">MODEL ROUTER</div>
+
+        <nav>
+            <div><a href="/">Главная</a></div>
+            <div class="active">
+                <a href="/providers">Провайдеры</a>
+            </div>
+            <div><a href="/models">Модели</a></div>
+            <div>Задачи</div>
+            <div>Ошибки</div>
+            <div>Подтверждения</div>
+            <div>Финансы</div>
+            <div>Статистика</div>
+            <div>Безопасность</div>
+            <div>Настройки</div>
+        </nav>
+
+        <div class="sidebar-footer">
+            <p>Локальная система</p>
+            <p>127.0.0.1:8765</p>
+        </div>
+    </aside>
+
+    <main>
+        <header>
+            <div>
+                <h1>Управление провайдером</h1>
+                <p class="muted">
+                    Изменение состояния каталога
+                </p>
+            </div>
+
+            <a class="refresh-button" href="/providers">
+                Назад к каталогу
+            </a>
+        </header>
+
+        {% if error %}
+        <div class="form-error" role="alert">
+            <strong>Операция не подтверждена</strong>
+            <p>{{ error }}</p>
+            <a href="/providers">
+                Вернуться к провайдерам
+            </a>
+        </div>
+        {% endif %}
+
+        {% if provider %}
+        {% set labels = {
+            "verify": "Подтвердить",
+            "activate": "Активировать",
+            "disable": "Отключить",
+            "archive": "Архивировать",
+            "restore": "Восстановить"
+        } %}
+
+        {% set descriptions = {
+            "verify": "Вы подтверждаете конфигурацию провайдера. Это не является проверкой доступности API.",
+            "activate": "Провайдер сможет участвовать в подборе моделей при соблюдении остальных условий маршрутизации.",
+            "disable": "Провайдер будет исключен из нового подбора моделей. Конфигурация моделей сохраняется.",
+            "archive": "Провайдер будет помещен в архив. Активные модели и резервные ссылки могут заблокировать операцию.",
+            "restore": "Провайдер будет восстановлен в отключенном и неподтвержденном состоянии."
+        } %}
+
+        <section class="notice">
+            <h2>{{ provider.name }}</h2>
+
+            <div class="system-row">
+                <span>Идентификатор</span>
+                <strong>{{ provider.provider_id }}</strong>
+            </div>
+
+            <div class="system-row">
+                <span>Текущее состояние</span>
+                <strong>
+                    {% if provider.is_archived %}
+                        Архив
+                    {% elif provider.is_active %}
+                        Активен
+                    {% else %}
+                        Отключен
+                    {% endif %}
+                </strong>
+            </div>
+
+            <div class="system-row">
+                <span>Подтверждение владельцем</span>
+                <strong>
+                    {{ "Да" if provider.verified else "Нет" }}
+                </strong>
+            </div>
+
+            <div class="system-row">
+                <span>Версия каталога</span>
+                <strong>
+                    {{ provider.catalog_revision }}
+                </strong>
+            </div>
+        </section>
+
+        <section class="notice">
+            <h2>Подтверждение действия</h2>
+
+            <p>{{ descriptions[action] }}</p>
+
+            {% if action in ("archive", "restore") %}
+            <div class="warning-banner">
+                Подтверждения связанных моделей
+                будут сброшены. Модели останутся
+                или станут отключенными.
+                История и тарифы сохраняются.
+            </div>
+            {% endif %}
+
+            <div class="system-row">
+                <span>Платные запросы</span>
+                <strong class="bad">Запрещены</strong>
+            </div>
+
+            <form class="management-form"
+                  method="post"
+                  action="/providers/state">
+
+                <input type="hidden"
+                       name="csrf_token"
+                       value="{{ csrf_token }}">
+
+                <input type="hidden"
+                       name="provider_id"
+                       value="{{ provider.provider_id }}">
+
+                <input type="hidden"
+                       name="action"
+                       value="{{ action }}">
+
+                <input type="hidden"
+                       name="catalog_revision"
+                       value="{{ provider.catalog_revision }}">
+
+                <div class="header-actions">
+                    <a class="refresh-button"
+                       href="/providers">
+                        Отмена
+                    </a>
+
+                    <button type="submit">
+                        {{ labels[action] }}
+                    </button>
+                </div>
+            </form>
+        </section>
+        {% endif %}
+
+        <footer class="page-footer">
+            MODEL ROUTER · Этап 07.4.3.3
+        </footer>
+    </main>
+</body>
+</html>

@@ -1,0 +1,47 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Вход — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body class="login-body">
+    <section class="login-card">
+        <div class="brand">MODEL ROUTER</div>
+        
+
+        <h1>Вход владельца</h1>
+        <p class="muted">Защищенная панель управления</p>
+
+        {% if error %}
+            <div class="login-error">{{ error }}</div>
+        {% endif %}
+
+        {% if configured %}
+        <form method="post" action="/login">
+            <input type="hidden" name="csrf_token"
+                   value="{{ csrf_token }}">
+
+            <label for="password">Пароль владельца</label>
+
+            <input id="password" name="password"
+                   type="password"
+                   autocomplete="current-password"
+                   maxlength="256"
+                   required>
+
+            <button type="submit">Войти в систему</button>
+        </form>
+        {% else %}
+            <div class="login-error">
+                Пароль владельца не настроен.
+                Выполните первоначальную настройку через терминал.
+            </div>
+        {% endif %}
+
+        <footer>Локальный доступ · 127.0.0.1</footer>
+    </section>
+</body>
+</html>
+

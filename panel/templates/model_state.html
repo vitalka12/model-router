@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Состояние модели — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <main>
+        <header>
+            <h1>{{ model.name }}</h1>
+            <a href="/models">К списку моделей</a>
+        </header>
+        <section class="notice">
+            <h2>Состояние модели</h2>
+            <p>{{ "В архиве" if model.is_archived else "Активна" if model.is_active else "Отключена" }}</p>
+            {% if model.provider_archived %}
+            <p class="warning-banner">Провайдер модели находится в архиве.</p>
+            {% endif %}
+            {% if actions %}
+            {% set labels = {
+                "verify": "Подтвердить", "activate": "Активировать", "disable": "Отключить",
+                "archive": "Архивировать", "restore": "Восстановить"
+            } %}
+            <form method="post" action="/models/state">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="model_id" value="{{ model.model_id }}">
+                <input type="hidden" name="catalog_revision" value="{{ model.catalog_revision }}">
+                <label for="action">Действие</label>
+                <select id="action" name="action" required>
+                    <option value="" selected disabled>Выберите действие</option>
+                    {% for action in actions %}
+                    <option value="{{ action }}">{{ labels[action] }}</option>
+                    {% endfor %}
+                </select>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю изменение</label>
+                <button type="submit">Сохранить</button>
+            </form>
+            {% endif %}
+        </section>
+    </main>
+</body>
+</html>

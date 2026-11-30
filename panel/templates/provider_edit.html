@@ -1,0 +1,255 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
+    <title>Редактирование провайдера — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand">MODEL ROUTER</div>
+        <nav>
+            <div><a href="/">Главная</a></div>
+            <div class="active">
+                <a href="/providers">Провайдеры</a>
+            </div>
+            <div><a href="/models">Модели</a></div>
+            <div>Задачи</div>
+            <div>Ошибки</div>
+            <div>Подтверждения</div>
+            <div>Финансы</div>
+            <div>Статистика</div>
+            <div>Безопасность</div>
+            <div>Настройки</div>
+        </nav>
+    </aside>
+
+    <main>
+        <header>
+            <div>
+                <h1>Редактирование провайдера</h1>
+                <p class="muted">
+                    Управление конфигурацией {{ provider.name }}
+                </p>
+            </div>
+        </header>
+
+        <section class="notice">
+
+            {% if error %}
+            <div class="form-error" role="alert">
+                <strong>Изменения не сохранены</strong>
+                <p>{{ error }}</p>
+
+                {% if reload_required %}
+                <p>
+                    Откройте актуальную конфигурацию
+                    перед повторным редактированием.
+                </p>
+
+                <a class="refresh-button"
+                   href="/providers/edit?provider_id={{ provider.provider_id | urlencode }}">
+                    Загрузить актуальную конфигурацию
+                </a>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            <form method="post"
+                  action="/providers/edit"
+                  class="management-form">
+
+                <input type="hidden"
+                       name="csrf_token"
+                       value="{{ csrf_token }}">
+
+                <input type="hidden"
+                       name="catalog_revision"
+                       value="{{ provider.catalog_revision }}">
+
+                <label>
+                    Идентификатор провайдера
+                    <input name="provider_id"
+                           value="{{ provider.provider_id }}"
+                           readonly>
+                </label>
+
+                <label>
+                    Название
+                    <input name="name"
+                           value="{{ provider.name }}"
+                           maxlength="128"
+                           required>
+                </label>
+
+                <label>
+                    Протокол
+                    <select name="protocol" required>
+                        {% for value, label in [
+                            ("openai_compatible", "OpenAI Compatible"),
+                            ("openai_responses", "OpenAI Responses"),
+                            ("anthropic_messages", "Anthropic Messages"),
+                            ("google_gemini", "Google Gemini"),
+                            ("ollama", "Ollama"),
+                            ("builtin", "Встроенный провайдер")
+                        ] %}
+                        <option value="{{ value }}"
+                            {% if provider.protocol == value %}
+                            selected
+                            {% endif %}>
+                            {{ label }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </label>
+
+                <label>
+                    Базовый адрес API
+                    <input name="base_url"
+                           type="url"
+                           maxlength="1024"
+                           value="{{ provider.base_url or '' }}"
+                           placeholder="https://api.example.com/v1">
+                </label>
+
+                <p class="muted">
+                    Для встроенного провайдера оставьте адрес пустым.
+                    Не вводите API-ключи или токены в адрес.
+                </p>
+
+                {% if provider.has_api_key %}
+                <div class="warning-banner">
+                    У провайдера сохранён API-ключ.
+                    Изменение протокола или адреса API
+                    будет заблокировано сервером.
+                </div>
+                {% endif %}
+
+                <label>
+                    Приоритет
+                    <input name="priority"
+                           type="number"
+                           min="0"
+                           max="1000000"
+                           value="{{ provider.priority }}"
+                           required>
+                </label>
+
+                <label>
+                    Тайм-аут запроса (секунды)
+                    <input name="timeout_seconds"
+                           type="number"
+                           min="1"
+                           max="600"
+                           value="{{ provider.timeout_seconds }}"
+                           required>
+                </label>
+
+                <label>
+                    Дневной лимит (рубли)
+                    <input name="daily_limit_rub"
+                           type="text"
+                           inputmode="decimal"
+                           maxlength="20"
+                           value="{{ daily_limit_rub }}"
+                           required>
+                </label>
+
+                <label>
+                    Лимит отдельного запроса (рубли)
+                    <input name="individual_limit_rub"
+                           type="text"
+                           inputmode="decimal"
+                           maxlength="20"
+                           value="{{ individual_limit_rub }}"
+                           required>
+                </label>
+
+                <p class="muted">
+Введите сумму без пробелов и символа рубля.
+Допустимые форматы: 500.50 или 500,50.
+Не более двух знаков после разделителя.
+                    Лимит отдельного запроса не должен 
+                    превышать дневной лимит.
+                    Изменение этих параметров не разрешает
+                    платные запросы.
+                </p>
+
+                <label class="checkbox-label">
+                    <input type="checkbox"
+                           name="allow_local"
+                           value="1"
+                           {% if allow_local %}checked{% endif %}>
+                    Разрешить локальный адрес Ollama
+                </label>
+
+                <div class="system-row">
+                    <span>Текущий статус</span>
+                    <strong>
+                        {% if provider.is_active %}
+                            Активен
+                        {% else %}
+                            Отключён
+                        {% endif %}
+                    </strong>
+                </div>
+
+                <div class="system-row">
+                    <span>Подтверждение владельцем</span>
+                    <strong>
+                        {% if provider.verified %}
+                            Подтверждён
+                        {% else %}
+                            Не подтверждён
+                        {% endif %}
+                    </strong>
+                </div>
+
+                <div class="system-row">
+                    <span>API-ключ</span>
+                    <strong>
+                        {% if provider.has_api_key %}
+                            Сохранён
+                        {% else %}
+                            Не добавлен
+                        {% endif %}
+                    </strong>
+                </div>
+
+                <div class="system-row">
+                    <span>Версия каталога</span>
+                    <strong>{{ provider.catalog_revision }}</strong>
+                </div>
+
+                <div class="system-row">
+                    <span>Платные запросы</span>
+                    <strong class="bad">Запрещены</strong>
+                </div>
+
+                <div class="warning-banner">
+                    После сохранения подтверждение провайдера
+                    и связанных моделей будет сброшено.
+                    Текущий статус активности не изменится.
+                </div>
+
+                <div class="header-actions">
+                    <a class="refresh-button"
+                       href="/providers">Отмена</a>
+
+                    <button type="submit"
+        {% if reload_required %}disabled{% endif %}>
+    Сохранить изменения
+</button>
+                </div>
+            </form>
+        </section>
+
+        <footer class="page-footer">
+            MODEL ROUTER · Этап 07.4.3.2
+        </footer>
+    </main>
+</body>
+</html>

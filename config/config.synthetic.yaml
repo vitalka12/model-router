@@ -1,0 +1,24 @@
+router:
+  name: model-router
+  version: "1.1.0"
+  log_level: INFO
+  log_stream: stderr
+budget:
+  daily_limit_kopecks: 110000
+  timezone: Europe/Moscow
+  reset_time_msk: "00:00"
+escalation:
+  max_failed_attempts: 3
+approval:
+  required_for_paid: true
+  paid_requests_allowed: false
+  ttl_seconds: 600
+local_panel:
+  host: 127.0.0.1
+  port: 8765
+security:
+  unknown_cost_allowed: false
+  unverified_models_allowed: false
+  key_storage: dpapi
+providers: []
+models: []

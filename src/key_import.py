@@ -1,0 +1,92 @@
+"""Trusted owner-side import of a provider API key into DPAPI.
+
+This module is never exposed through the panel or MCP. The key is read with a
+hidden prompt, encrypted with Windows DPAPI and written to a local vault file;
+only the provider metadata is stored in SQLite. No network request is made.
+"""
+
+from __future__ import annotations
+
+import getpass
+from pathlib import Path
+import re
+import secrets
+
+from src.database import DatabaseManager
+from src.secret_store import SecretStore, SecretStoreUnavailableError
+
+_PROVIDER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+MAX_KEY_LENGTH = 8192
+
+
+class KeyImportError(ValueError):
+    pass
+
+
+def _key(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_KEY_LENGTH:
+        raise KeyImportError("invalid key length")
+    if any(ord(character) < 33 or ord(character) == 127 for character in value):
+        raise KeyImportError("key must not contain spaces or control characters")
+    return value
+
+
+def import_provider_key(database, vault, provider_id, *, replace=False,
+                        prompt=None):
+    """Import one provider key. Returns metadata only, never the key."""
+    if not isinstance(provider_id, str) or not _PROVIDER.fullmatch(provider_id):
+        raise KeyImportError("invalid provider id")
+    if not isinstance(replace, bool):
+        raise KeyImportError("invalid replace flag")
+    prompt = prompt if callable(prompt) else getpass.getpass
+
+    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+                        directory=Path(vault))
+    if not store.is_available():
+        raise KeyImportError("Windows DPAPI is unavailable")
+
+    try:
+        status = store.provider_key_status(provider_id)
+    except KeyError:
+        raise KeyImportError("provider not found") from None
+    except SecretStoreUnavailableError:
+        raise KeyImportError("protected storage is unavailable") from None
+
+    if status["status"] != "absent" and not replace:
+        raise KeyImportError("key already present; use replace")
+    if status["archived"]:
+        raise KeyImportError("provider is archived")
+
+    first = _key(prompt("API key (hidden): "))
+    second = _key(prompt("Repeat API key (hidden): "))
+    if not secrets.compare_digest(first, second):
+        raise KeyImportError("keys do not match")
+
+    try:
+        if replace:
+            store.replace_secret(provider_id, first,
+                                 expected_revision=status["catalog_revision"])
+        else:
+            store.save_secret(provider_id, first,
+                              expected_revision=status["catalog_revision"])
+    except SecretStoreUnavailableError:
+        raise KeyImportError("protected key write failed") from None
+    finally:
+        first = second = None
+
+    return store.provider_key_status(provider_id)
+
+
+def provider_key_status(database, vault, provider_id):
+    if not isinstance(provider_id, str) or not _PROVIDER.fullmatch(provider_id):
+        raise KeyImportError("invalid provider id")
+    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+                        directory=Path(vault))
+    if not store.is_available():
+        raise KeyImportError("Windows DPAPI is unavailable")
+    try:
+        return store.provider_key_status(provider_id)
+    except KeyError:
+        raise KeyImportError("provider not found") from None
+    except SecretStoreUnavailableError:
+        raise KeyImportError("protected storage is unavailable") from None

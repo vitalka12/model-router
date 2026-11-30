@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ title }} — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body class="panel-layout">
+    {% include "panel_navigation.html" %}
+    <main>
+        <header>
+            <h1>{{ title }}</h1>
+            <form method="post" action="/logout">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit">Выйти</button>
+            </form>
+        </header>
+        {% if unavailable %}
+        <p class="warning-banner">Раздел временно недоступен.</p>
+        {% else %}
+        {% if flash %}<p class="notice">{{ flash }}</p>{% endif %}
+        {% if current == "approvals" %}
+        <p class="warning-banner">Платное исполнение заблокировано. Одобрение заявки сохраняет решение владельца.</p>
+        {% endif %}
+        {% if view.summary %}
+        <section class="metric-grid">
+            {% for label, value in view.summary %}<article><span>{{ label }}</span><strong>{{ value }}</strong></article>{% endfor %}
+        </section>
+        {% endif %}
+        {% if current == "settings" and view.budget %}
+        <section class="notice">
+            <h2>Лимит текущего финансового дня</h2>
+            <form class="panel-form" method="post" action="/activity/settings/limit">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="financial_date" value="{{ view.budget.financial_date_msk }}">
+                <input type="hidden" name="expected_limit" value="{{ view.budget.limit_kopecks }}">
+                <label>Лимит, копейки <input type="number" name="new_limit" min="0" max="110000" required></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю изменение</label>
+                <button type="submit">Сохранить лимит</button>
+            </form>
+        </section>
+        {% endif %}
+        {% if current == "security" %}
+        <section class="notice">
+            <h2>Аварийное отключение маршрутизации</h2>
+            {% if view.stopped and view.confirmation %}
+            <form class="panel-form" method="post" action="/activity/security/resume">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="confirmation" value="{{ view.confirmation }}">
+                <input type="hidden" name="state_revision" value="{{ view.state_revision }}">
+                <label>Пароль владельца <input type="password" name="password" maxlength="256" required></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю восстановление маршрутизации</label>
+                <button type="submit">Снять аварийную остановку</button>
+            </form>
+            {% elif not view.stopped %}
+            <p>Маршрутизация останется остановленной после перезапуска.</p>
+            <form class="panel-form" method="post" action="/activity/security/stop">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="state_revision" value="{{ view.state_revision }}">
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю остановку</label>
+                <button type="submit">Остановить маршрутизацию</button>
+            </form>
+            {% endif %}
+        </section>
+        {% endif %}
+        {% if current == "network" and view.installer and not view.installer.unavailable %}
+        {% set defaults = view.installer.targets | selectattr("detected") | selectattr("default") | map(attribute="id") | join(",") %}
+        <section class="notice">
+            <h2>Установка MCP на ИИ-агентов</h2>
+            <p>Одна кнопка добавляет сервер <strong>{{ view.installer.mcp_name }}</strong> в обнаруженные конфигурации. Перед записью создаётся резервная копия в <code>{{ view.installer.backup_directory }}</code>. Исходный код, рабочая БД, ключи и платное исполнение не затрагиваются.</p>
+            <p>Команда: <code>{{ view.installer.server.command }} {{ view.installer.server.args | join(" ") }}</code></p>
+            <div class="table-scroll">
+                <table>
+                    <thead><tr><th scope="col">Агент</th><th scope="col">Конфигурация</th><th scope="col">Обнаружена</th><th scope="col">MCP</th><th scope="col">Действие</th></tr></thead>
+                    <tbody>
+                    {% for target in view.installer.targets %}
+                    <tr>
+                        <td>{{ target.name }}<br><span class="muted">{{ target.note }}</span></td>
+                        <td><code>{{ target.path }}</code>{% if not target.valid %}<br><span class="bad">{{ target.error }}</span>{% endif %}</td>
+                        <td>{{ "да" if target.detected else "нет" }}</td>
+                        <td>{{ "установлен" if target.installed else "нет" }}{% if target.installed and not target.managed %}<br><span class="muted">настроен вручную</span>{% endif %}</td>
+                        <td>
+                            {% if target.detected and target.valid and not target.installed %}
+                            <form class="panel-form" method="post" action="/activity/network/install">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="targets" value="{{ target.id }}">
+                                <input type="hidden" name="confirmed" value="1">
+                                <button type="submit">Установить</button>
+                            </form>
+                            {% elif target.installed and target.managed %}
+                            <form class="panel-form" method="post" action="/activity/network/remove">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="targets" value="{{ target.id }}">
+                                <input type="hidden" name="confirmed" value="1">
+                                <button type="submit">Удалить</button>
+                            </form>
+                            {% else %}—{% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="5">Конфигурации агентов не найдены.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if defaults %}
+            <form class="panel-form" method="post" action="/activity/network/install">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="targets" value="{{ defaults }}">
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Установить MCP на всех агентов</button>
+            </form>
+            <form class="panel-form" method="post" action="/activity/network/remove">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="targets" value="{{ defaults }}">
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Удалить MCP у всех агентов</button>
+            </form>
+            {% endif %}
+            <p>После установки перезапустите клиент MCP. Подключённый процесс появится в реестре агентов.</p>
+        </section>
+        {% elif current == "network" %}
+        <section class="notice"><h2>Установка MCP на ИИ-агентов</h2><p>Сведения об установке временно недоступны.</p></section>
+        {% endif %}
+        {% if current == "network" and view.mailbox and not view.mailbox.unavailable %}
+        <section class="notice">
+            <h2>Задания агентам</h2>
+            <p>Панель ставит задание в очередь. Чтобы Cline забрал его, попросите Cline вызвать <code>claim_agent_task</code> в своём чате.</p>
+            <p>Ожидают: <strong>{{ view.mailbox.status.queued or 0 }}</strong>, выполняются: <strong>{{ view.mailbox.status.claimed or 0 }}</strong>, завершены: <strong>{{ view.mailbox.status.completed or 0 }}</strong>, ошибки: <strong>{{ view.mailbox.status.failed or 0 }}</strong>.</p>
+            <form class="panel-form" method="post" action="/activity/network/assign">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Агент <input type="text" name="to_agent" list="agent-ids" maxlength="128" required placeholder="cline-vscode"></label>
+                <datalist id="agent-ids">
+                    <option value="claude-code"></option>
+                    <option value="cline-vscode"></option>
+                    <option value="codex"></option>
+                    {% for row in view.rows %}<option value="{{ row[0] }}"></option>{% endfor %}
+                </datalist>
+                <label>Задание <textarea name="goal" maxlength="500" rows="3" required placeholder="Вызови get_task_history для shared-test-001 и покажи ответ. Файлы и данные не меняй."></textarea></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю постановку задания</label>
+                <button type="submit">Передать задание</button>
+            </form>
+            {% if view.mailbox.tasks %}
+            <div class="table-scroll">
+                <table>
+                    <thead><tr><th scope="col">Задание</th><th scope="col">От</th><th scope="col">Кому</th><th scope="col">Состояние</th><th scope="col">Создано</th><th scope="col">Текст</th><th scope="col">Действие</th></tr></thead>
+                    <tbody>
+                    {% set task_states = {"queued": "В очереди", "claimed": "В работе", "completed": "Завершено", "failed": "Ошибка", "cancelled": "Отменено"} %}
+                    {% for task in view.mailbox.tasks %}
+                    <tr>
+                        <td><code>{{ task.task_id }}</code></td>
+                        <td>{{ task.from_agent }}</td>
+                        <td>{{ task.to_agent }}</td>
+                        <td>{{ task_states.get(task.state, task.state) }}</td>
+                        <td>{{ task.created_at }}</td>
+                        <td>{{ task.goal | truncate(120) }}</td>
+                        <td>
+                            {% if task.state in ("queued", "claimed") %}
+                            <form class="panel-form" method="post" action="/activity/network/cancel">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="task_id" value="{{ task.task_id }}">
+                                <input type="hidden" name="confirmed" value="1">
+                                <button type="submit">Отменить</button>
+                            </form>
+                            {% else %}—{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}<p>Заданий пока нет.</p>{% endif %}
+        </section>
+        {% elif current == "network" %}
+        <section class="notice"><h2>Задания агентам</h2><p>Очередь заданий временно недоступна.</p></section>
+        {% endif %}
+        {% if current == "queue" %}
+        <section class="notice">
+            <h2>Управление очередью</h2>
+            <form class="panel-form" method="post" action="/activity/queue/cancel">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Операция <input type="text" name="operation_id" maxlength="128" required></label>
+                <button type="submit">Отменить ожидающую задачу</button>
+            </form>
+            <form class="panel-form" method="post" action="/activity/queue/priority">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Операция <input type="text" name="operation_id" maxlength="128" required></label>
+                <label>Приоритет <input type="number" name="priority" min="0" max="1000000" required></label>
+                <button type="submit">Изменить приоритет</button>
+            </form>
+        </section>
+        {% endif %}
+        {% if view.columns or current == "network" %}
+        <section class="notice">
+            {% if current == "network" %}<h2>Реестр агентов</h2>{% endif %}
+            {% if view.rows and view.columns %}
+            <div class="table-scroll">
+            <table>
+                <thead><tr>{% for column in view.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+                <tbody>
+                {% for row in view.rows %}<tr>{% for value in row %}<td>{% if current == "approvals" and loop.first %}
+                    <a href="/activity/approvals/detail?approval_id={{ value | urlencode }}">{{ value }}</a>
+                    {% else %}{{ value if value is not none else "—" }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+                </tbody>
+            </table>
+            </div>
+            {% else %}<p>{% if current != "network" %}Записей пока нет.{% elif view.columns %}Нет зарегистрированных агентов.{% else %}Список агентов недоступен.{% endif %}</p>{% endif %}
+        </section>
+        {% endif %}
+        {% endif %}
+    </main>
+</body>
+</html>

@@ -1,0 +1,205 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body class="panel-layout">
+    {% include "panel_navigation.html" %}
+
+    <main>
+        <header>
+            <div>
+                <h1>Обзор системы</h1>
+                <p class="muted">Панель управления владельца</p>
+            </div>
+
+            <div class="header-actions">
+                <a class="refresh-button" href="/">Обновить</a>
+
+                <form method="post" action="/logout">
+                    <input type="hidden" name="csrf_token"
+                           value="{{ csrf_token }}">
+                    <button type="submit">Выйти</button>
+                </form>
+            </div>
+        </header>
+
+        {% for warning in dashboard.warnings %}
+        <div class="warning-banner">{{ warning }}</div>
+        {% endfor %}
+
+        <h2 class="section-heading">Финансы</h2>
+
+        <section class="metric-grid">
+            <article>
+                <span>Суточный лимит</span>
+                <strong>
+                    {{ money(dashboard.budget.limit_kopecks)
+                       if dashboard.budget else "—" }}
+                </strong>
+            </article>
+
+            <article>
+                <span>Потрачено</span>
+                <strong>
+                    {{ money(dashboard.budget.spent_kopecks)
+                       if dashboard.budget else "—" }}
+                </strong>
+            </article>
+
+            <article>
+                <span>Зарезервировано</span>
+                <strong>
+                    {{ money(dashboard.budget.reserved_kopecks)
+                       if dashboard.budget else "—" }}
+                </strong>
+            </article>
+
+            <article>
+                <span>Доступный остаток</span>
+                <strong>
+                    {{ money(dashboard.budget.available_kopecks)
+                       if dashboard.budget else "—" }}
+                </strong>
+            </article>
+        </section>
+
+        <section class="notice">
+            <h2>Использование бюджета</h2>
+
+            {% if dashboard.budget_percent is not none %}
+            <strong>{{ dashboard.budget_percent }}%</strong>
+
+            <progress
+                value="{{ [dashboard.budget_percent, 100] | min }}"
+                max="100">
+            </progress>
+            {% else %}
+            <p>Показатель недоступен.</p>
+            {% endif %}
+
+            <p>Финансовый день:
+                {{ dashboard.budget.financial_date_msk
+                   if dashboard.budget else "—" }}
+            </p>
+
+            <p>Часовой пояс: Москва. Новый день — 00:00.</p>
+        </section>
+
+        <h2 class="section-heading">Работа системы</h2>
+
+        <section class="metric-grid">
+            {% for label, value in [
+                ("Провайдеры", dashboard.providers_count),
+                ("Модели", dashboard.models_count),
+                ("Всего задач", dashboard.tasks_count),
+                ("Активные задачи", dashboard.active_tasks_count),
+                ("Завершенные задачи", dashboard.completed_tasks_count),
+                ("Заблокированные задачи", dashboard.blocked_tasks_count),
+                ("Попытки выполнения", dashboard.attempts_count),
+                ("Зарегистрированные ошибки", dashboard.errors_count)
+            ] %}
+            <article>
+                <span>{{ label }}</span>
+                <strong>{{ value if value is not none else "—" }}</strong>
+            </article>
+            {% endfor %}
+        </section>
+
+        <section class="notice">
+            <h2>Состояние системы</h2>
+
+            <div class="system-row">
+                <span>Авторизация владельца</span>
+                <strong class="good">Активна</strong>
+            </div>
+
+            <div class="system-row">
+                <span>База данных SQLite</span>
+                {% if dashboard.database_available %}
+                <strong class="good">Доступна</strong>
+                {% else %}
+                <strong class="bad">Недоступна</strong>
+                {% endif %}
+            </div>
+
+            <div class="system-row">
+                <span>Финансовые данные</span>
+                <strong>
+                    {{ "Доступны" if dashboard.budget_available
+                       else "Недоступны" }}
+                </strong>
+            </div>
+
+            <div class="system-row">
+                <span>Финансовая блокировка</span>
+                <strong>
+                    {% if dashboard.budget %}
+                        {{ "Активна"
+                           if dashboard.budget.financial_lock_active
+                           else "Не активна" }}
+                    {% else %}
+                        Неизвестно
+                    {% endif %}
+                </strong>
+            </div>
+
+            <div class="system-row">
+                <span>Платные запросы</span>
+                <strong class="bad">Запрещены</strong>
+            </div>
+
+            <div class="system-row">
+                <span>Режим панели</span>
+                <strong>Только чтение</strong>
+            </div>
+        </section>
+
+        <section class="notice">
+            <h2>Последние события аудита</h2>
+
+            {% if dashboard.events %}
+            <div class="table-scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Время UTC</th>
+                            <th scope="col">Действие</th>
+                            <th scope="col">Объект</th>
+                            <th scope="col">Результат</th>
+                            <th scope="col">Сумма</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        {% for event in dashboard.events %}
+                        <tr>
+                            <td>{{ event.created_at_utc }}</td>
+                            <td>{{ event.action }}</td>
+                            <td>{{ event.entity_type }}</td>
+                            <td>{{ event.result }}</td>
+                            <td>{{ money(event.amount_kopecks) }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% elif dashboard.database_available %}
+            <p>События аудита отсутствуют.</p>
+            {% else %}
+            <p>Журнал недоступен.</p>
+            {% endif %}
+        </section>
+
+        <footer class="page-footer">
+            MODEL ROUTER · Этап 07.3
+        </footer>
+    </main>
+</body>
+</html>
+
+
+

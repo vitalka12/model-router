@@ -1,0 +1,1472 @@
+﻿from pathlib import Path
+import secrets
+
+import uvicorn
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from starlette.concurrency import run_in_threadpool
+
+from panel.catalog_management import (
+    CatalogManagementService,
+    CatalogValidationError,
+    CatalogConflictError,
+    CatalogNotFoundError,
+    CatalogStaleError,
+    CatalogKeyBindingError,
+)
+
+from panel.catalog_forms import (
+    read_provider_form,
+    provider_arguments,
+    read_provider_edit_form,
+    provider_edit_arguments,
+    read_provider_transition_form,
+    provider_transition_arguments,
+    FormSizeError,
+    MAX_SQLITE_INTEGER,
+    parse_integer,
+    read_catalog_form,
+)
+
+from src.agent_mailbox import MailboxError
+from src.mcp_installer import InstallerError
+from src.owner_ipc import OwnerChannelUnavailable, OwnerClient
+from src.shutdown import StaleShutdownState
+from urllib.parse import urlsplit
+
+from panel.security import security_middleware
+from panel.dashboard import format_money
+from router_mcp.config import RouterConfig, CONFIG_PATH
+from panel.auth import (
+    OwnerAuth,
+    AUTH_PATH,
+    COOKIE_NAME,
+    SESSION_SECONDS,
+)
+
+
+PANEL_ROOT = Path(__file__).resolve().parent
+HOST = "127.0.0.1"
+PORT = 8765
+
+LOGIN_CSRF_COOKIE = "model_router_login_csrf"
+
+templates = Environment(
+    loader=FileSystemLoader(
+        PANEL_ROOT / "templates",
+        encoding="utf-8-sig",
+    ),
+    autoescape=select_autoescape(["html", "xml"]),
+)
+
+
+def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
+    app = FastAPI(
+        title="MODEL ROUTER",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        debug=False,
+    )
+
+    owner = auth if auth is not None else OwnerAuth(password_path)
+    app.state.owner_auth = owner
+    config = RouterConfig.load(CONFIG_PATH)
+    controller = OwnerClient(owner_transport)
+    app.state.dashboard = controller.group("dashboard")
+    app.state.catalog = controller.group("catalog")
+    app.state.catalog_management = controller.group("catalog_management")
+    app.state.queue = controller.group("queue")
+    app.state.installer = controller.group("installer")
+    app.state.mailbox = controller.group("mailbox")
+    approvals = controller.group("approvals")
+    shutdown = controller.group("shutdown")
+    finance = controller.group("finance")
+    keys = controller.group("keys")
+
+    @app.exception_handler(OwnerChannelUnavailable)
+    async def controller_unavailable(request, error):
+        return HTMLResponse("Контроллер владельца недоступен.", status_code=503)
+
+    app.middleware("http")(security_middleware)
+
+    app.mount(
+        "/static",
+        StaticFiles(directory=PANEL_ROOT / "static"),
+        name="static",
+    )
+
+    def login_page(error="", status_code=200):
+        csrf_token = secrets.token_urlsafe(32)
+
+        response = HTMLResponse(
+            templates.get_template("login.html").render(
+                configured=owner.configured(),
+                csrf_token=csrf_token,
+                error=error,
+            ),
+            status_code=status_code,
+        )
+
+        response.set_cookie(
+            LOGIN_CSRF_COOKIE,
+            csrf_token,
+            httponly=True,
+            samesite="strict",
+            max_age=600,
+            path="/login",
+        )
+
+        return response
+
+    @app.get("/login")
+    async def login_form(request: Request):
+        if owner.get_session(request.cookies.get(COOKIE_NAME)):
+            return RedirectResponse("/", status_code=303)
+
+        return login_page()
+
+    @app.post("/login")
+    async def login(request: Request):
+        body = await request.body()
+
+        if len(body) > 4096:
+            return HTMLResponse("Invalid request size", status_code=413)
+
+        form = await request.form()
+
+        csrf_token = form.get("csrf_token", "")
+        cookie_token = request.cookies.get(LOGIN_CSRF_COOKIE, "")
+
+        if (
+            not isinstance(csrf_token, str)
+            or not isinstance(cookie_token, str)
+            or len(csrf_token) != 43
+            or len(cookie_token) != 43
+            or not csrf_token.isascii()
+            or not cookie_token.isascii()
+            or not secrets.compare_digest(csrf_token, cookie_token)
+        ):
+            return login_page("Недействительный запрос.", 403)
+
+        token, result = await run_in_threadpool(
+            owner.login, form.get("password", "")
+        )
+
+        if result == "locked":
+            return login_page(
+                "Вход временно заблокирован. Повторите через 15 минут.",
+                429,
+            )
+
+        if result != "success":
+            return login_page("Вход не выполнен.", 401)
+
+        owner.logout(request.cookies.get(COOKIE_NAME))
+
+        response = RedirectResponse("/", status_code=303)
+
+        response.set_cookie(
+            COOKIE_NAME,
+            token,
+            httponly=True,
+            samesite="strict",
+            max_age=SESSION_SECONDS,
+            path="/",
+        )
+
+        response.delete_cookie(LOGIN_CSRF_COOKIE, path="/login")
+
+        return response
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index(request: Request):
+        session = owner.get_session(
+            request.cookies.get(COOKIE_NAME)
+        )
+
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+
+        return HTMLResponse(
+            templates.get_template("index.html").render(
+                csrf_token=session.csrf_token,
+                dashboard=await run_in_threadpool(app.state.dashboard.get_snapshot),
+                money=format_money,
+                current="home",
+                sections=panel_sections,
+            )
+        )
+
+    panel_sections = {
+        "tasks": "Задачи", "errors": "Ошибки", "finance": "Финансы",
+        "statistics": "Статистика", "scores": "Оценки моделей",
+        "analytics": "Аналитика", "memory": "Память", "queue": "Очередь выполнения",
+        "network": "Локальная сеть", "localhost": "Локальный хост",
+        "approvals": "Согласование расходов",
+        "settings": "Настройки", "security": "Безопасность",
+    }
+
+    @app.get("/activity/{section}")
+    async def activity_page(request: Request, section: str):
+        session = owner.get_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if section not in panel_sections:
+            return HTMLResponse("Раздел не найден", status_code=404)
+        view = {}
+        status = 200
+        flash = ""
+        try:
+            if section == "settings":
+                view["budget"] = await run_in_threadpool(finance.get_budget)
+                view["summary"] = [
+                    ("Адрес", f"{HOST}:{PORT}"),
+                    ("Суточный лимит", format_money(view["budget"]["limit_kopecks"])),
+                    ("Финансовый часовой пояс", "Europe/Moscow"),
+                    ("Срок разрешения, с", config.ttl_seconds),
+                    ("Единица ставки", "Копейки за 1000 токенов"),
+                    ("Согласование платных запросов", "Обязательно"),
+                    ("Реальное платное исполнение", "Заблокировано"),
+                ]
+            elif section == "security":
+                stopped, state_revision = await run_in_threadpool(shutdown.state)
+                view["stopped"] = stopped
+                view["state_revision"] = state_revision
+                if stopped:
+                    view["confirmation"] = owner.issue_resume_confirmation(
+                        request.cookies.get(COOKIE_NAME), state_revision
+                    )
+                view["summary"] = [
+                    ("Платное исполнение", "Заблокировано"),
+                    ("Управление ключами", "Отдельный защищённый контур"),
+                    ("Доступ", "Только локальный интерфейс владельца"),
+                    ("Аварийное отключение", "Активно" if stopped else "Не активно"),
+                ]
+            else:
+                view = await run_in_threadpool(app.state.dashboard.get_section, section)
+            if section == "network":
+                try:
+                    view["installer"] = await run_in_threadpool(app.state.installer.status)
+                except Exception:
+                    view["installer"] = {"unavailable": True, "targets": []}
+                try:
+                    view["mailbox"] = await run_in_threadpool(app.state.mailbox.status)
+                except Exception:
+                    view["mailbox"] = {"unavailable": True, "tasks": [], "status": {}}
+                flash = {
+                    "installed": "MCP установлен. Перезапустите агентов, чтобы они подключились.",
+                    "removed": "Запись MCP удалена из выбранных конфигураций.",
+                    "partial": "Установка завершена с ошибками. Проверьте таблицу конфигураций.",
+                    "assigned": "Задание поставлено в очередь. Агент заберёт его инструментом claim_agent_task.",
+                    "cancelled": "Задание отменено.",
+                }.get(request.query_params.get("flash", ""), "")
+        except Exception:
+            status = 503
+        return HTMLResponse(templates.get_template("activity.html").render(
+            title=panel_sections[section], sections=panel_sections, current=section,
+            csrf_token=session.csrf_token, view=view, flash=flash,
+            unavailable=status == 503,
+        ), status_code=status)
+
+    @app.get("/providers", response_class=HTMLResponse)
+    async def providers_page(request: Request):
+        session = owner.get_session(
+            request.cookies.get(COOKIE_NAME)
+        )
+
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+
+        catalog = await run_in_threadpool(
+            app.state.catalog.get_providers
+        )
+
+
+        flash_message = ""
+
+        if catalog["available"]:
+            flash_message = owner.consume_flash(
+                request.cookies.get(COOKIE_NAME)
+            )
+
+        return HTMLResponse(
+            templates.get_template("providers.html").render(
+                csrf_token=session.csrf_token,
+                catalog=catalog,
+                flash_message=flash_message,
+            ),
+            status_code=200 if catalog["available"] else 503,
+        )
+
+
+    @app.get("/models", response_class=HTMLResponse)
+    async def models_page(request: Request):
+        session = owner.get_session(
+            request.cookies.get(COOKIE_NAME)
+        )
+
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+
+        provider_id = request.query_params.get("provider") or None
+        level = request.query_params.get("level") or None
+
+        if provider_id is not None and len(provider_id) > 256:
+            return HTMLResponse(
+                "Invalid provider filter", status_code=400
+            )
+
+        if level not in (None, "L1", "L2", "L3", "L4", "L5"):
+            return HTMLResponse(
+                "Invalid complexity level", status_code=400
+            )
+
+        catalog = await run_in_threadpool(
+            app.state.catalog.get_models,
+            provider_id,
+            level,
+        )
+
+        return HTMLResponse(
+            templates.get_template("models.html").render(
+                csrf_token=session.csrf_token,
+                catalog=catalog,
+            ),
+            status_code=200 if catalog["available"] else 503,
+        )
+
+    @app.get("/providers/new")
+    async def new_provider_page(request: Request):
+        session = owner.get_session(
+            request.cookies.get(COOKIE_NAME)
+        )
+
+        if session is None:
+            return RedirectResponse(
+                "/login", status_code=303
+            )
+
+        return HTMLResponse(
+            templates.get_template(
+                "provider_new.html"
+            ).render(
+                csrf_token=session.csrf_token,
+                error="",
+            )
+        )
+
+    @app.post("/providers/new")
+    async def create_provider(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+
+        if session is None:
+            return HTMLResponse(
+                "Forbidden", status_code=403
+            )
+
+        try:
+            form = await read_provider_form(request)
+
+            if not owner.verify_csrf(
+                token, form["csrf_token"]
+            ):
+                return HTMLResponse(
+                    "Forbidden", status_code=403
+                )
+
+            arguments = provider_arguments(form)
+
+            await run_in_threadpool(
+                app.state.catalog_management.create_provider,
+                **arguments,
+            )
+
+        except FormSizeError:
+            return HTMLResponse(
+                "Invalid request size",
+                status_code=413,
+            )
+
+        except CatalogValidationError:
+            return HTMLResponse(
+                templates.get_template(
+                    "provider_new.html"
+                ).render(
+                    csrf_token=session.csrf_token,
+                    error="Проверьте параметры провайдера.",
+                ),
+                status_code=400,
+            )
+
+        except CatalogConflictError:
+            return HTMLResponse(
+                templates.get_template(
+                    "provider_new.html"
+                ).render(
+                    csrf_token=session.csrf_token,
+                    error="Конфликт записи в каталоге.",
+                ),
+                status_code=409,
+            )
+
+        except Exception:
+            return HTMLResponse(
+                "Catalog unavailable",
+                status_code=503,
+            )
+
+        return RedirectResponse(
+            "/providers", status_code=303
+        )
+
+
+    @app.get("/providers/edit")
+    async def edit_provider_page(request: Request):
+        session = owner.get_session(
+            request.cookies.get(COOKIE_NAME)
+        )
+
+        if session is None:
+            return RedirectResponse(
+                "/login", status_code=303
+            )
+
+        ids = request.query_params.getlist("provider_id")
+
+        if len(ids) != 1:
+            return HTMLResponse(
+                "Invalid provider ID",
+                status_code=400,
+            )
+
+        try:
+            provider = await run_in_threadpool(
+                app.state.catalog_management.get_provider_for_edit,
+                ids[0],
+            )
+
+        except CatalogValidationError:
+            return HTMLResponse(
+                "Invalid provider ID",
+                status_code=400,
+            )
+
+        except CatalogNotFoundError:
+            return HTMLResponse(
+                "Provider not found",
+                status_code=404,
+            )
+
+        except CatalogConflictError:
+            return HTMLResponse(
+                "Provider cannot be edited",
+                status_code=409,
+            )
+
+        except Exception:
+            return HTMLResponse(
+                "Catalog unavailable",
+                status_code=503,
+            )
+
+        def rubles(kopecks):
+            whole, fraction = divmod(kopecks, 100)
+            return f"{whole}.{fraction:02d}"
+
+        allow_local = (
+            provider["protocol"] == "ollama"
+            and urlsplit(
+                provider["base_url"] or ""
+            ).hostname in (
+                "localhost",
+                "127.0.0.1",
+                "::1",
+            )
+        )
+
+        return HTMLResponse(
+            templates.get_template(
+                "provider_edit.html"
+            ).render(
+                csrf_token=session.csrf_token,
+                provider=provider,
+                allow_local=allow_local,
+                daily_limit_rub=rubles(
+                    provider["daily_limit_kopecks"]
+                ),
+                individual_limit_rub=rubles(
+                    provider["individual_limit_kopecks"]
+                ),
+            )
+        )
+
+    async def provider_edit_error(
+        session,
+        form,
+        message,
+        status_code=400,
+        reload_required=False,
+    ):
+        if not form:
+            return HTMLResponse(
+                templates.get_template(
+                    "provider_edit_error.html"
+                ).render(error=message),
+                status_code=status_code,
+            )
+
+        try:
+            provider = await run_in_threadpool(
+                app.state.catalog_management.get_provider_for_edit,
+                form["provider_id"],
+            )
+        except Exception:
+            return HTMLResponse(
+                templates.get_template(
+                    "provider_edit_error.html"
+                ).render(error=message),
+                status_code=status_code,
+            )
+
+        provider = dict(provider)
+
+        submitted_revision = form["catalog_revision"]
+
+        if submitted_revision != str(
+            provider["catalog_revision"]
+        ):
+            reload_required = True
+
+        provider["catalog_revision"] = submitted_revision
+
+        provider["name"] = form["name"][:128]
+        provider["priority"] = form["priority"][:19]
+        provider["timeout_seconds"] = (
+            form["timeout_seconds"][:19]
+        )
+
+        if form["protocol"] in (
+            "builtin",
+            "openai_compatible",
+            "openai_responses",
+            "anthropic_messages",
+            "google_gemini",
+            "ollama",
+        ):
+            provider["protocol"] = form["protocol"]
+
+        # Do not reflect an unvalidated submitted API URL.
+        provider["base_url"] = ""
+
+        return HTMLResponse(
+            templates.get_template(
+                "provider_edit.html"
+            ).render(
+                csrf_token=session.csrf_token,
+                provider=provider,
+                allow_local=form.get("allow_local") == "1",
+                daily_limit_rub=form["daily_limit_rub"][:20],
+                individual_limit_rub=(
+                    form["individual_limit_rub"][:20]
+                ),
+                error=message + (
+                    " Повторно укажите базовый адрес API, "
+                    "если он необходим."
+                ),
+                reload_required=reload_required,
+            ),
+            status_code=status_code,
+        )
+
+
+    
+    @app.post("/providers/edit")
+    async def update_provider(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+
+        if session is None:
+            return HTMLResponse(
+                "Forbidden",
+                status_code=403,
+            )
+
+        form = None
+        csrf_verified = False
+
+        try:
+            form = await read_provider_edit_form(
+                request
+            )
+
+            if not owner.verify_csrf(
+                token, form["csrf_token"]
+            ):
+                return HTMLResponse(
+                    "Forbidden",
+                    status_code=403,
+                )
+
+            csrf_verified = True
+
+            arguments = provider_edit_arguments(form)
+
+            await run_in_threadpool(
+                app.state.catalog_management.update_provider,
+                **arguments,
+            )
+
+        except FormSizeError:
+            return HTMLResponse(
+                "Invalid request size",
+                status_code=413,
+            )
+
+        except CatalogValidationError:
+            return await provider_edit_error(
+                session,
+                form if csrf_verified else None,
+                (
+                    "Проверьте параметры провайдера. "
+                    "Суммы должны быть указаны без "
+                    "пробелов и символа рубля. "
+                    "Лимит запроса не должен "
+                    "превышать дневной лимит."
+                ),
+                status_code=400,
+            )
+
+        except CatalogNotFoundError:
+            return await provider_edit_error(
+                session,
+                None,
+                "Провайдер не найден или недоступен.",
+                status_code=404,
+            )
+
+        except CatalogStaleError:
+            return await provider_edit_error(
+                session,
+                form,
+                (
+                    "Конфигурация была изменена. "
+                    "Загрузите актуальную версию."
+                ),
+                status_code=409,
+                reload_required=True,
+            )
+
+        except CatalogKeyBindingError:
+            return await provider_edit_error(
+                session,
+                form,
+                (
+                    "Изменение протокола или адреса API "
+                    "запрещено, пока у провайдера "
+                    "сохранён API-ключ."
+                ),
+                status_code=409,
+            )
+
+        except CatalogConflictError:
+            return await provider_edit_error(
+                session,
+                form,
+                "Конфликт записи в каталоге.",
+                status_code=409,
+                reload_required=True,
+            )
+
+        except Exception:
+            return await provider_edit_error(
+                session,
+                None,
+                "Каталог временно недоступен.",
+                status_code=503,
+            )
+
+        owner.set_flash(token, "provider_updated")
+
+        return RedirectResponse(
+            "/providers",
+            status_code=303,
+        )
+
+    def provider_state_error(message, status_code):
+        return HTMLResponse(
+            templates.get_template(
+                "provider_state.html"
+            ).render(
+                provider=None,
+                action=None,
+                error=message,
+            ),
+            status_code=status_code,
+        )
+
+    @app.get("/providers/state")
+    async def provider_state_page(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+
+        if session is None:
+            return RedirectResponse(
+                "/login", status_code=303
+            )
+
+        ids = request.query_params.getlist(
+            "provider_id"
+        )
+        actions = request.query_params.getlist(
+            "action"
+        )
+
+        if len(ids) != 1 or len(actions) != 1:
+            return provider_state_error(
+                "Некорректные параметры запроса.",
+                400,
+            )
+
+        provider_id = ids[0]
+        action = actions[0]
+
+        if action not in (
+            "verify",
+            "activate",
+            "disable",
+            "archive",
+            "restore",
+        ):
+            return provider_state_error(
+                "Неизвестное действие.",
+                400,
+            )
+
+        try:
+            provider = await run_in_threadpool(
+                app.state.catalog_management
+                .get_provider_for_transition,
+                provider_id,
+            )
+
+        except CatalogValidationError:
+            return provider_state_error(
+                "Некорректный идентификатор.",
+                400,
+            )
+
+        except CatalogNotFoundError:
+            return provider_state_error(
+                "Провайдер не найден.",
+                404,
+            )
+
+        except CatalogConflictError:
+            return provider_state_error(
+                "Состояние провайдера недоступно.",
+                409,
+            )
+
+        except Exception:
+            return provider_state_error(
+                "Каталог временно недоступен.",
+                503,
+            )
+
+        if action not in provider["available_actions"]:
+            return provider_state_error(
+                "Действие недоступно для текущего состояния.",
+                409,
+            )
+
+        return HTMLResponse(
+            templates.get_template(
+                "provider_state.html"
+            ).render(
+                provider=provider,
+                action=action,
+                csrf_token=session.csrf_token,
+                error="",
+            )
+        )
+
+    @app.post("/providers/state")
+    async def provider_state_submit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+
+        if session is None:
+            return HTMLResponse(
+                "Access denied",
+                status_code=403,
+            )
+
+        try:
+            form = await read_provider_transition_form(
+                request
+            )
+
+            if not owner.verify_csrf(
+                token, form["csrf_token"]
+            ):
+                return HTMLResponse(
+                    "Invalid CSRF token",
+                    status_code=403,
+                )
+
+            arguments = provider_transition_arguments(
+                form
+            )
+
+            result = await run_in_threadpool(
+                app.state.catalog_management
+                .transition_provider,
+                **arguments,
+            )
+
+        except FormSizeError:
+            return provider_state_error(
+                "Превышен допустимый размер запроса.",
+                413,
+            )
+
+        except CatalogValidationError:
+            return provider_state_error(
+                "Некорректные параметры операции.",
+                400,
+            )
+
+        except CatalogNotFoundError:
+            return provider_state_error(
+                "Провайдер не найден.",
+                404,
+            )
+
+        except CatalogStaleError:
+            return provider_state_error(
+                "Каталог изменился. Откройте действие заново.",
+                409,
+            )
+
+        except CatalogConflictError:
+            return provider_state_error(
+                "Переход запрещен. Проверьте состояние "
+                "провайдера, связанные модели "
+                "и резервные ссылки.",
+                409,
+            )
+
+        except Exception:
+            return provider_state_error(
+                "Не удалось подтвердить результат операции. "
+                "Проверьте актуальное состояние каталога "
+                "перед повторной попыткой.",
+                503,
+            )
+
+        owner.set_flash(
+            token,
+            "provider_" + result["action"],
+        )
+
+        return RedirectResponse(
+            "/providers",
+            status_code=303,
+        )
+
+    @app.get("/providers/backup")
+    async def provider_backup_page(request: Request):
+        session = owner.get_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        ids = request.query_params.getlist("provider_id")
+        if len(ids) != 1:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        try:
+            view = await run_in_threadpool(
+                app.state.catalog_management.get_provider_backup, ids[0]
+            )
+        except CatalogValidationError:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Провайдер не найден.", 404)
+        except Exception:
+            return provider_state_error("Каталог недоступен.", 503)
+        return HTMLResponse(templates.get_template("provider_backup.html").render(
+            **view, csrf_token=session.csrf_token
+        ))
+
+    @app.post("/providers/backup")
+    async def provider_backup_submit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "provider_id", "backup_id", "catalog_revision", "confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            selected = form["backup_id"]
+            if not selected:
+                raise CatalogValidationError("Backup action required")
+            backup_id = None if selected == "!remove" else selected
+            revision = parse_integer(form["catalog_revision"], 0, MAX_SQLITE_INTEGER)
+            await run_in_threadpool(
+                app.state.catalog_management.update_provider_backup,
+                form["provider_id"], backup_id, revision,
+            )
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except CatalogValidationError:
+            return provider_state_error("Некорректные параметры операции.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Провайдер не найден.", 404)
+        except CatalogStaleError:
+            return provider_state_error("Каталог изменился. Откройте действие заново.", 409)
+        except CatalogConflictError:
+            return provider_state_error(
+                "Связь не изменена. Проверьте архивные состояния и циклы в цепочке.", 409
+            )
+        except Exception:
+            return provider_state_error(
+                "Проверьте состояние связи перед повторной попыткой.", 503
+            )
+        owner.set_flash(token, "provider_backup_removed" if backup_id is None else "provider_backup_updated")
+        return RedirectResponse("/providers", status_code=303)
+
+    tariff_fields = ("input", "output", "cache_read", "cache_write", "reasoning")
+
+    @app.get("/models/tariff")
+    async def model_tariff_page(request: Request):
+        session = owner.get_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        ids = request.query_params.getlist("model_id")
+        if len(ids) != 1:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        try:
+            model = await run_in_threadpool(app.state.catalog_management.get_tariff_form, ids[0])
+        except CatalogValidationError:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Модель не найдена.", 404)
+        except Exception:
+            return provider_state_error("Каталог недоступен.", 503)
+        return HTMLResponse(templates.get_template("model_tariff.html").render(
+            model=model, csrf_token=session.csrf_token
+        ))
+
+    @app.post("/models/tariff")
+    async def model_tariff_submit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "model_id", "catalog_revision", "multiplier", *tariff_fields,
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            rates = tuple(parse_integer(form[field], 0, MAX_SQLITE_INTEGER) for field in tariff_fields)
+            revision = parse_integer(form["catalog_revision"], 0, MAX_SQLITE_INTEGER)
+            await run_in_threadpool(
+                app.state.catalog_management.save_tariff,
+                form["model_id"], rates, form["multiplier"], revision,
+            )
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except CatalogValidationError:
+            return provider_state_error("Некорректные параметры тарифа.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Модель не найдена.", 404)
+        except CatalogStaleError:
+            return provider_state_error("Каталог изменился. Откройте форму заново.", 409)
+        except CatalogConflictError:
+            return provider_state_error("Тариф не сохранён. Проверьте ставки и состояние модели.", 409)
+        except Exception:
+            return provider_state_error("Проверьте тариф перед повторной попыткой.", 503)
+        return RedirectResponse("/models", status_code=303)
+
+    @app.get("/models/configuration")
+    async def model_configuration_page(request: Request):
+        session = owner.get_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        ids = request.query_params.getlist("model_id")
+        if len(ids) > 1:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        try:
+            view = await run_in_threadpool(
+                app.state.catalog_management.get_model_form, ids[0] if ids else None
+            )
+        except CatalogValidationError:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Модель не найдена.", 404)
+        except CatalogConflictError:
+            return provider_state_error("Архивную конфигурацию нельзя редактировать.", 409)
+        except Exception:
+            return provider_state_error("Каталог недоступен.", 503)
+        return HTMLResponse(templates.get_template("model_configuration.html").render(
+            **view, csrf_token=session.csrf_token
+        ))
+
+    @app.post("/models/configuration")
+    async def model_configuration_submit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "model_id", "provider_id", "name", "api_model_id",
+                "complexity_level", "context_window_tokens", "max_output_tokens",
+                "capabilities", "priority", "catalog_revision",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            await run_in_threadpool(
+                app.state.catalog_management.save_model,
+                model_id=form["model_id"],
+                provider_id=form["provider_id"] or None,
+                name=form["name"],
+                api_model_id=form["api_model_id"],
+                complexity_level=form["complexity_level"],
+                context_window_tokens=parse_integer(form["context_window_tokens"], 0, MAX_SQLITE_INTEGER),
+                max_output_tokens=parse_integer(form["max_output_tokens"], 0, MAX_SQLITE_INTEGER),
+                capabilities=tuple(value.strip() for value in form["capabilities"].splitlines() if value.strip()),
+                priority=parse_integer(form["priority"], 0, 1000000),
+                expected_revision=parse_integer(form["catalog_revision"], 0, MAX_SQLITE_INTEGER),
+            )
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except CatalogValidationError:
+            return provider_state_error("Некорректные параметры модели.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Модель или провайдер не найдены.", 404)
+        except CatalogStaleError:
+            return provider_state_error("Каталог изменился. Откройте форму заново.", 409)
+        except CatalogConflictError:
+            return provider_state_error("Конфигурация модели не сохранена.", 409)
+        except Exception:
+            return provider_state_error("Проверьте конфигурацию перед повторной попыткой.", 503)
+        return RedirectResponse("/models", status_code=303)
+
+    @app.get("/models/state")
+    async def model_state_page(request: Request):
+        session = owner.get_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        ids = request.query_params.getlist("model_id")
+        if len(ids) != 1:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        try:
+            model, actions = await run_in_threadpool(
+                app.state.catalog_management.get_model_state, ids[0]
+            )
+        except CatalogValidationError:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Модель не найдена.", 404)
+        except Exception:
+            return provider_state_error("Каталог недоступен.", 503)
+        return HTMLResponse(templates.get_template("model_state.html").render(
+            model=model, actions=actions, csrf_token=session.csrf_token
+        ))
+
+    @app.post("/models/state")
+    async def model_state_submit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "model_id", "action", "catalog_revision", "confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            revision = parse_integer(form["catalog_revision"], 0, MAX_SQLITE_INTEGER)
+            await run_in_threadpool(
+                app.state.catalog_management.transition_model,
+                form["model_id"], form["action"], revision,
+            )
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except CatalogValidationError:
+            return provider_state_error("Некорректные параметры операции.", 400)
+        except CatalogNotFoundError:
+            return provider_state_error("Модель не найдена.", 404)
+        except CatalogStaleError:
+            return provider_state_error("Каталог изменился. Откройте действие заново.", 409)
+        except CatalogConflictError:
+            return provider_state_error("Переход состояния недоступен.", 409)
+        except Exception:
+            return provider_state_error("Проверьте состояние модели перед повторной попыткой.", 503)
+        return RedirectResponse("/models", status_code=303)
+
+    @app.get("/providers/key")
+    async def provider_key_page(request: Request):
+        session = owner.get_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        ids = request.query_params.getlist("provider_id")
+        try:
+            if len(ids) != 1:
+                raise CatalogValidationError("Invalid ID")
+            provider_id = CatalogManagementService.validate_id(ids[0])
+            status = await run_in_threadpool(keys.provider_key_status, provider_id)
+        except CatalogValidationError:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        except KeyError:
+            return provider_state_error("Провайдер не найден.", 404)
+        return HTMLResponse(templates.get_template("provider_key.html").render(provider=status))
+
+    @app.get("/activity/finance/operation")
+    async def financial_operation(request: Request):
+        if owner.get_session(request.cookies.get(COOKIE_NAME)) is None:
+            return RedirectResponse("/login", status_code=303)
+        ids = request.query_params.getlist("operation_id")
+        if len(ids) != 1:
+            return provider_state_error("Некорректный идентификатор.", 400)
+        try:
+            return JSONResponse(await run_in_threadpool(finance.operation_status, ids[0]))
+        except KeyError:
+            return provider_state_error("Операция не найдена.", 404)
+        except (ValueError, TypeError):
+            return provider_state_error("Некорректный идентификатор.", 400)
+
+    @app.post("/activity/settings/limit")
+    async def update_daily_limit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "financial_date", "expected_limit", "new_limit", "confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            expected = parse_integer(form["expected_limit"], 0, MAX_SQLITE_INTEGER)
+            new = parse_integer(form["new_limit"], 0, 110000)
+            await run_in_threadpool(finance.set_daily_limit, form["financial_date"], expected, new)
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except CatalogConflictError:
+            return provider_state_error("Лимит изменился или операция заблокирована.", 409)
+        except ValueError:
+            return provider_state_error("Некорректный лимит.", 400)
+        return RedirectResponse("/activity/settings", status_code=303)
+
+    @app.post("/activity/security/stop")
+    async def emergency_stop_submit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({"csrf_token", "confirmed", "state_revision"}))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            revision = parse_integer(form["state_revision"], 0, MAX_SQLITE_INTEGER)
+            await run_in_threadpool(shutdown.trigger, revision)
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except StaleShutdownState:
+            return provider_state_error("Состояние изменилось. Откройте форму заново.", 409)
+        except CatalogValidationError:
+            return provider_state_error("Подтвердите аварийное отключение.", 400)
+        except Exception:
+            return provider_state_error("Проверьте состояние аварийного отключения.", 503)
+        return RedirectResponse("/activity/security", status_code=303)
+
+    @app.post("/activity/security/resume")
+    async def emergency_resume_submit(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "confirmation", "state_revision", "password", "confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            revision = parse_integer(form["state_revision"], 1, MAX_SQLITE_INTEGER)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            valid = await run_in_threadpool(
+                owner.confirm_resume, token, form["confirmation"], revision, form["password"]
+            )
+            if not valid:
+                return provider_state_error("Подтверждение отклонено. Откройте форму заново.", 403)
+            await run_in_threadpool(shutdown.resume, revision)
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except StaleShutdownState:
+            return provider_state_error("Состояние изменилось. Откройте форму заново.", 409)
+        except CatalogValidationError:
+            return provider_state_error("Некорректное подтверждение.", 400)
+        except Exception:
+            return provider_state_error("Проверьте состояние аварийной остановки.", 503)
+        return RedirectResponse("/activity/security", status_code=303)
+
+    @app.get("/activity/approvals/detail")
+    async def approval_detail(request: Request):
+        session = owner.get_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        ids = request.query_params.getlist("approval_id")
+        if len(ids) != 1:
+            return provider_state_error("Некорректный идентификатор заявки.", 400)
+        try:
+            item = await run_in_threadpool(approvals.get_approval_status, ids[0])
+        except KeyError:
+            return provider_state_error("Заявка не найдена.", 404)
+        except Exception:
+            return provider_state_error("Заявка недоступна.", 503)
+        return HTMLResponse(templates.get_template("approval_detail.html").render(
+            item=item, csrf_token=session.csrf_token, money=format_money
+        ))
+
+    @app.post("/activity/approvals/decision")
+    async def approval_decision(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "approval_id", "decision", "confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            approval_id = CatalogManagementService.validate_id(form["approval_id"])
+            status = await run_in_threadpool(approvals.decide, approval_id, form["decision"])
+            if status not in {"approved", "rejected"}:
+                return provider_state_error("Заявку нельзя обработать в текущем состоянии.", 409)
+        except FormSizeError:
+            return provider_state_error("Превышен допустимый размер запроса.", 413)
+        except ValueError:
+            return provider_state_error("Некорректные параметры заявки.", 400)
+        except KeyError:
+            return provider_state_error("Заявка не найдена.", 404)
+        except Exception:
+            return provider_state_error("Проверьте актуальное состояние заявки.", 503)
+        return RedirectResponse("/activity/approvals/detail?approval_id=" + approval_id, status_code=303)
+
+    @app.post("/activity/queue/cancel")
+    async def queue_cancel(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+        if session is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, {"csrf_token", "operation_id"})
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            operation_id = CatalogManagementService.validate_id(form["operation_id"])
+            await run_in_threadpool(app.state.queue.cancel, operation_id)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры операции.", status_code=400)
+        return RedirectResponse("/activity/queue", status_code=303)
+
+    @app.post("/activity/queue/priority")
+    async def queue_priority(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+        if session is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, {"csrf_token", "operation_id", "priority"})
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            operation_id = CatalogManagementService.validate_id(form["operation_id"])
+            priority = parse_integer(form["priority"], 0, 1000000)
+            await run_in_threadpool(app.state.queue.set_priority, operation_id, priority)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры операции.", status_code=400)
+        return RedirectResponse("/activity/queue", status_code=303)
+
+    def network_targets(value):
+        if not isinstance(value, str) or len(value) > 2048:
+            raise CatalogValidationError("Invalid targets")
+        targets = [item for item in value.split(",") if item]
+        if len(targets) > 16:
+            raise CatalogValidationError("Too many targets")
+        for item in targets:
+            if len(item) > 64:
+                raise CatalogValidationError("Invalid target")
+        return targets
+
+    @app.post("/activity/network/install")
+    async def network_install(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, {"csrf_token", "targets", "confirmed"})
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            result = await run_in_threadpool(
+                app.state.installer.apply,
+                network_targets(form["targets"]), confirmed=True,
+            )
+            flash = "partial" if result["errors"] else "installed"
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, InstallerError, ValueError):
+            return HTMLResponse("Некорректные параметры установки.", status_code=400)
+        except Exception:
+            return HTMLResponse("Установка MCP недоступна.", status_code=503)
+        return RedirectResponse("/activity/network?flash=" + flash, status_code=303)
+
+    @app.post("/activity/network/remove")
+    async def network_remove(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, {"csrf_token", "targets", "confirmed"})
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            result = await run_in_threadpool(
+                app.state.installer.remove,
+                network_targets(form["targets"]), confirmed=True,
+            )
+            flash = "partial" if result["errors"] else "removed"
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, InstallerError, ValueError):
+            return HTMLResponse("Некорректные параметры удаления.", status_code=400)
+        except Exception:
+            return HTMLResponse("Удаление MCP недоступно.", status_code=503)
+        return RedirectResponse("/activity/network?flash=" + flash, status_code=303)
+
+    @app.post("/activity/network/assign")
+    async def network_assign(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(
+                request, {"csrf_token", "to_agent", "goal", "confirmed"},
+                max_bytes=65536,
+            )
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            if not form["to_agent"] or len(form["to_agent"]) > 128:
+                raise CatalogValidationError("Invalid agent")
+            goal = form["goal"].strip()
+            if (not goal or len(goal) > 500
+                    or len(goal.encode("utf-8")) > 1500):
+                raise CatalogValidationError("Invalid goal")
+            await run_in_threadpool(app.state.mailbox.assign, form["to_agent"], goal)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, MailboxError, ValueError):
+            return HTMLResponse("Некорректные параметры задания.", status_code=400)
+        except Exception:
+            return HTMLResponse("Почтовый ящик агентов недоступен.", status_code=503)
+        return RedirectResponse("/activity/network?flash=assigned", status_code=303)
+
+    @app.post("/activity/network/cancel")
+    async def network_cancel(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, {"csrf_token", "task_id", "confirmed"})
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            task_id = CatalogManagementService.validate_id(form["task_id"])
+            await run_in_threadpool(app.state.mailbox.cancel, task_id)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, MailboxError, ValueError):
+            return HTMLResponse("Некорректный идентификатор задания.", status_code=400)
+        except Exception:
+            return HTMLResponse("Почтовый ящик агентов недоступен.", status_code=503)
+        return RedirectResponse("/activity/network?flash=cancelled", status_code=303)
+
+    @app.post("/logout")
+    async def logout(request: Request):
+        body = await request.body()
+
+        if len(body) > 4096:
+            return HTMLResponse("Invalid request size", status_code=413)
+
+        form = await request.form()
+
+        token = request.cookies.get(COOKIE_NAME)
+        csrf_token = form.get("csrf_token", "")
+
+        if not isinstance(csrf_token, str) or not owner.verify_csrf(
+            token, csrf_token
+        ):
+            return HTMLResponse("Forbidden", status_code=403)
+
+        owner.logout(token)
+
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(COOKIE_NAME, path="/")
+
+        return response
+
+    @app.get("/health")
+    async def health():
+        return {
+            "panel_status": "running",
+            "authentication_enabled": owner.configured(),
+            "management_enabled": False,
+            "paid_requests_allowed": False,
+        }
+
+    return app
+
+
+app = create_app()
+
+
+def main(*, owner_transport=None):
+    uvicorn.run(
+        create_app(owner_transport=owner_transport) if owner_transport is not None else app,
+        host=HOST,
+        port=PORT,
+        proxy_headers=False,
+        server_header=False,
+        access_log=False,
+        workers=1,
+    )
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+
+

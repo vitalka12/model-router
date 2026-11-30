@@ -1,0 +1,259 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Модели — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand">MODEL ROUTER</div>
+
+        <nav>
+            <div><a href="/">Главная</a></div>
+            <div><a href="/providers">Провайдеры</a></div>
+            <div class="active">
+                <a href="/models" aria-current="page">Модели</a>
+            </div>
+            <div><a href="/activity/tasks">Задачи</a></div>
+            <div><a href="/activity/errors">Ошибки</a></div>
+            <div><a href="/activity/approvals">Подтверждения</a></div>
+            <div><a href="/activity/finance">Финансы</a></div>
+            <div><a href="/activity/statistics">Статистика</a></div>
+            <div><a href="/activity/security">Безопасность</a></div>
+            <div><a href="/activity/settings">Настройки</a></div>
+        </nav>
+
+        <div class="sidebar-footer">
+            <p>Локальная система</p>
+            <p>127.0.0.1:8765</p>
+        </div>
+    </aside>
+
+    <main>
+        <header>
+            <div>
+                <h1>Модели</h1>
+                <p class="muted">
+                    Каталог зарегистрированных ИИ-моделей
+                </p>
+            </div>
+
+            <div class="header-actions">
+                <a class="refresh-button" href="/models/configuration">Добавить модель</a>
+                <a class="refresh-button" href="/models">
+                    Обновить
+                </a>
+
+                <form method="post" action="/logout">
+                    <input type="hidden" name="csrf_token"
+                           value="{{ csrf_token }}">
+                    <button type="submit">Выйти</button>
+                </form>
+            </div>
+        </header>
+
+        {% if not catalog.available %}
+        <div class="warning-banner">
+            Каталог недоступен. Проверьте состояние базы данных.
+        </div>
+        {% endif %}
+
+        <section class="metric-grid">
+            {% for label, value in [
+                ("Всего моделей", catalog.total),
+                ("Активные модели", catalog.active),
+                ("Подтвержденные владельцем", catalog.verified),
+                ("В архиве", catalog.archived)
+            ] %}
+            <article>
+                <span>{{ label }}</span>
+                <strong>
+                    {{ value if value is not none else "—" }}
+                </strong>
+            </article>
+            {% endfor %}
+        </section>
+
+        {% if catalog.available %}
+        <section class="notice">
+            <h2>Фильтры каталога</h2>
+
+            <form method="get" action="/models"
+                  class="catalog-filters">
+
+                <label>
+                    Провайдер
+                    <select name="provider">
+                        <option value="">Все провайдеры</option>
+
+                        {% for p in catalog.providers %}
+                        <option value="{{ p.provider_id }}"
+                            {% if catalog.selected_provider == p.provider_id %}
+                            selected
+                            {% endif %}>
+                            {{ p.name }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </label>
+
+                <label>
+                    Уровень сложности
+                    <select name="level">
+                        <option value="">Все уровни</option>
+
+                        {% for level in ["L1", "L2", "L3", "L4", "L5"] %}
+                        <option value="{{ level }}"
+                            {% if catalog.selected_level == level %}
+                            selected
+                            {% endif %}>
+                            {{ level }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </label>
+
+                <button type="submit">Применить</button>
+                <a class="refresh-button" href="/models">
+                    Сбросить
+                </a>
+            </form>
+
+            <p class="muted">
+                Найдено моделей: {{ catalog.filtered_count }}
+                из {{ catalog.total }}
+            </p>
+        </section>
+        {% endif %}
+
+        <section class="notice">
+            <h2>Каталог моделей</h2>
+
+            {% if catalog.available and catalog.models %}
+            <div class="table-scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Название</th>
+                            <th>Провайдер</th>
+                            <th>API Model ID</th>
+                            <th>Уровень</th>
+                            <th>Контекст</th>
+                            <th>Макс. ответ</th>
+                            <th>Статус модели</th>
+                            <th>Статус провайдера</th>
+                            <th>Подтверждение модели</th>
+                            <th>Приоритет</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        {% for m in catalog.models %}
+                        <tr>
+                            <td>{{ m.model_id }}</td>
+                            <td>{{ m.name }}</td>
+                            <td>{{ m.provider_name }}</td>
+                            <td>{{ m.api_model_id }}
+                                {% if not m.is_archived %}
+                                <a href="/models/configuration?model_id={{ m.model_id | urlencode }}">Редактировать</a>
+                                <a href="/models/tariff?model_id={{ m.model_id | urlencode }}">Тариф</a>
+                                {% endif %}
+                                <a href="/models/state?model_id={{ m.model_id | urlencode }}">Изменить состояние</a>
+                            </td>
+                            <td>{{ m.complexity_level }}</td>
+                            <td>{{ m.context_window_tokens or "—" }}</td>
+                            <td>{{ m.max_output_tokens or "—" }}</td>
+
+                            <td>
+                                {% if m.is_archived %}
+                                Архив
+                                {% elif m.is_active %}
+                                <span class="good">Активна</span>
+                                {% else %}
+                                Отключена
+                                {% endif %}
+                            </td>
+
+                            <td>
+                                {% if m.provider_active %}
+                                    {% if m.provider_verified %}
+                                    Активен, подтвержден
+                                    {% else %}
+                                    Активен, не подтвержден
+                                    {% endif %}
+                                {% else %}
+                                Неактивен
+                                {% endif %}
+                            </td>
+
+                            <td>
+                                {{ "Подтверждена"
+                                   if m.verified
+                                   else "Не подтверждена" }}
+                            </td>
+
+                            <td>{{ m.priority }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            {% elif catalog.available %}
+            <div class="catalog-empty">
+                {% if catalog.total == 0 %}
+                <h2>Каталог пока пуст</h2>
+                <p class="muted">
+                    Модели появятся после регистрации.
+                </p>
+                {% else %}
+                <h2>Модели не найдены</h2>
+                <p class="muted">
+                    Измените параметры фильтрации.
+                </p>
+                {% endif %}
+            </div>
+            {% else %}
+            <p>Не удалось загрузить каталог.</p>
+            {% endif %}
+        </section>
+
+        <section class="notice">
+            <h2>Безопасность</h2>
+
+            <div class="system-row">
+                <span>Режим управления</span>
+                <strong>Только чтение</strong>
+            </div>
+
+            <div class="system-row">
+                <span>Платные запросы</span>
+                <strong class="bad">Запрещены</strong>
+            </div>
+
+            <div class="system-row">
+                <span>Выполнение запросов</span>
+                <strong class="bad">Запрещено</strong>
+            </div>
+
+            <div class="system-row">
+                <span>Отображение API-ключей</span>
+                <strong>Запрещено</strong>
+            </div>
+
+            <p class="muted">
+                Активность и подтверждение модели не являются
+                разрешением на выполнение запросов.
+            </p>
+        </section>
+
+        <footer class="page-footer">
+            MODEL ROUTER · Этап 07.4.2
+        </footer>
+    </main>
+</body>
+</html>

@@ -1,0 +1,248 @@
+﻿
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Провайдеры — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand">MODEL ROUTER</div>
+
+        <nav>
+            <div><a href="/">Главная</a></div>
+            <div class="active">
+                <a href="/providers" aria-current="page">Провайдеры</a>
+            </div>
+            <div><a href="/models">Модели</a></div>
+            <div><a href="/activity/tasks">Задачи</a></div>
+            <div><a href="/activity/errors">Ошибки</a></div>
+            <div><a href="/activity/approvals">Подтверждения</a></div>
+            <div><a href="/activity/finance">Финансы</a></div>
+            <div><a href="/activity/statistics">Статистика</a></div>
+            <div><a href="/activity/security">Безопасность</a></div>
+            <div><a href="/activity/settings">Настройки</a></div>
+        </nav>
+
+        <div class="sidebar-footer">
+            <p>Локальная система</p>
+            <p>127.0.0.1:8765</p>
+        </div>
+    </aside>
+
+    <main>
+        <header>
+            <div>
+                <h1>Провайдеры</h1>
+                <p class="muted">
+                    Каталог поставщиков ИИ-моделей
+                </p>
+            </div>
+
+            <div class="header-actions">
+<a class="refresh-button" href="/providers/new">
+    + Добавить провайдера
+</a>
+                <a class="refresh-button" href="/providers">
+                    Обновить
+                </a>
+
+                <form method="post" action="/logout">
+                    <input type="hidden" name="csrf_token"
+                           value="{{ csrf_token }}">
+                    <button type="submit">Выйти</button>
+                </form>
+            </div>
+        </header>
+
+
+{% set flash_messages = {
+    "provider_updated":
+        "Конфигурация провайдера успешно сохранена.",
+    "provider_verify":
+        "Конфигурация подтверждена владельцем.",
+    "provider_activate":
+        "Провайдер успешно активирован.",
+    "provider_disable":
+        "Провайдер успешно отключен.",
+    "provider_archive":
+        "Провайдер перемещен в архив.",
+    "provider_backup_updated": "Резервная связь сохранена.",
+    "provider_backup_removed": "Резервная связь удалена.",
+    "provider_restore":
+        "Провайдер восстановлен из архива."
+} %}
+
+{% if flash_message in flash_messages %}
+<div class="form-success" role="status">
+    <strong>
+        {{ flash_messages[flash_message] }}
+    </strong>
+
+    <p>
+        Изменения внесены в каталог.
+        Платные запросы по-прежнему запрещены.
+    </p>
+</div>
+{% endif %}
+
+        {% if not catalog.available %}
+        <div class="warning-banner">
+            Каталог недоступен. Проверьте состояние базы данных.
+        </div>
+        {% endif %}
+
+        <section class="metric-grid">
+            {% for label, value in [
+                ("Всего провайдеров", catalog.total),
+                ("Активные", catalog.active),
+                ("Проверенные владельцем", catalog.verified),
+                ("В архиве", catalog.archived)
+            ] %}
+            <article>
+                <span>{{ label }}</span>
+                <strong>
+                    {{ value if value is not none else "—" }}
+                </strong>
+            </article>
+            {% endfor %}
+        </section>
+
+        <section class="notice">
+            <h2>Каталог провайдеров</h2>
+
+            {% if catalog.available and catalog.providers %}
+            <div class="table-scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Название</th>
+                            <th>Протокол</th>
+                            <th>Статус</th>
+                            <th>Проверка владельцем</th>
+                            <th>Приоритет</th>
+                                                        <th>Резервный провайдер</th>
+                            <th>Действия</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for p in catalog.providers %}
+                        <tr>
+                            <td>{{ p.provider_id }}</td>
+                            <td>{{ p.name }}</td>
+                            <td>{{ p.protocol }}</td>
+                            <td>
+                                {% if p.is_archived %}
+                                <span class="muted">Архив</span>
+                                {% elif p.is_active %}
+                                <span class="good">Активен</span>
+                                {% else %}
+                                <span class="muted">Отключен</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {{ "Подтвержден"
+                                   if p.verified else "Не подтвержден" }}
+                           
+<td>
+    <div class="provider-actions">
+
+        <a href="/providers/key?provider_id={{ p.provider_id | urlencode }}">API-ключ</a>
+        <a href="/providers/backup?provider_id={{ p.provider_id | urlencode }}">Резерв</a>
+{% if p.is_archived %}
+
+        <a class="refresh-button"
+           href="/providers/state?provider_id={{ p.provider_id | urlencode }}&amp;action=restore">
+            Восстановить
+        </a>
+
+        {% else %}
+
+        <a class="refresh-button"
+           href="/providers/edit?provider_id={{ p.provider_id | urlencode }}">
+            Редактировать
+        </a>
+
+        {% if p.is_active %}
+
+        <a class="refresh-button action-warning"
+           href="/providers/state?provider_id={{ p.provider_id | urlencode }}&amp;action=disable">
+            Отключить
+        </a>
+
+        {% else %}
+
+        {% if p.verified %}
+
+        <a class="refresh-button action-positive"
+           href="/providers/state?provider_id={{ p.provider_id | urlencode }}&amp;action=activate">
+            Активировать
+        </a>
+
+        {% else %}
+
+        <a class="refresh-button action-positive"
+           href="/providers/state?provider_id={{ p.provider_id | urlencode }}&amp;action=verify">
+            Подтвердить
+        </a>
+
+        {% endif %}
+
+        <a class="refresh-button action-warning"
+           href="/providers/state?provider_id={{ p.provider_id | urlencode }}&amp;action=archive">
+            В архив
+        </a>
+
+        {% endif %}
+        {% endif %}
+
+    </div>
+</td>
+
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% elif catalog.available %}
+            <div class="catalog-empty">
+                <h2>Каталог пока пуст</h2>
+                <p class="muted">
+                    Провайдеры появятся после добавления в систему.
+                </p>
+            </div>
+            {% else %}
+            <p>Не удалось загрузить каталог.</p>
+            {% endif %}
+        </section>
+
+        <section class="notice">
+            <h2>Безопасность</h2>
+
+            <div class="system-row">
+                <span>Режим управления</span>
+                                <strong>Управление каталогом</strong>
+            </div>
+
+            <div class="system-row">
+                <span>Платные запросы</span>
+                <strong class="bad">Запрещены</strong>
+            </div>
+
+            <div class="system-row">
+                <span>Отображение API-ключей</span>
+                <strong class="good">Запрещено</strong>
+            </div>
+        </section>
+
+        <footer class="page-footer">
+                        MODEL ROUTER · Этап 07.4.3.3
+        </footer>
+    </main>
+</body>
+</html>
+
+

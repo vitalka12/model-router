@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>API-ключ провайдера — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <main>
+        <header><h1>API-ключ для {{ provider.name }}</h1><a href="/providers">К списку провайдеров</a></header>
+        <section class="notice">
+            <p>{{ "Ключ зарегистрирован" if provider.registered else "Ключ не зарегистрирован" }}</p>
+            <p>Импорт, замена и удаление выполняются в отдельном защищённом контуре.</p>
+        </section>
+    </main>
+</body>
+</html>

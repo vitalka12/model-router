@@ -1,0 +1,11 @@
+    <aside class="sidebar panel-sidebar">
+        <div class="brand">MODEL ROUTER</div>
+        <nav aria-label="Основное меню">
+            {% for path, label in [("/", "Главная"), ("/providers", "Провайдеры"), ("/models", "Модели")] %}
+            <a href="{{ path }}"{% if path == "/" and current == "home" %} aria-current="page"{% endif %}>{{ label }}</a>
+            {% endfor %}
+            {% for section, label in sections.items() %}
+            <a href="/activity/{{ section }}"{% if current == section %} aria-current="page"{% endif %}>{{ label }}</a>
+            {% endfor %}
+        </nav>
+    </aside>

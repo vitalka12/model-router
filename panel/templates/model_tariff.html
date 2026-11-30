@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Тариф модели — MODEL ROUTER</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+</head>
+<body>
+    <main>
+        <header>
+            <h1>Тариф модели {{ model.name }}</h1>
+            <a href="/models">К списку моделей</a>
+        </header>
+        <section class="notice">
+            {% if model.archived %}
+            <p class="warning-banner">Модель или её провайдер в архиве.</p>
+            {% else %}
+            <p>Введите целое число копеек за 1000 токенов для каждой категории. Для бесплатной категории укажите 0.</p>
+            <form method="post" action="/models/tariff">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="catalog_revision" value="{{ model.catalog_revision }}">
+                <input type="hidden" name="model_id" value="{{ model.model_id }}">
+                {% for field, label in [("input", "Ввод"), ("output", "Вывод"), ("cache_read", "Чтение кеша"), ("cache_write", "Запись кеша"), ("reasoning", "Рассуждение")] %}
+                <label for="{{ field }}">{{ label }}</label>
+                <input id="{{ field }}" name="{{ field }}" type="number" min="0" required>
+                {% endfor %}
+                <label for="multiplier">Коэффициент</label>
+                <input id="multiplier" name="multiplier" value="1" maxlength="64" required>
+                <button type="submit">Добавить тариф</button>
+            </form>
+            {% endif %}
+        </section>
+    </main>
+</body>
+</html>
