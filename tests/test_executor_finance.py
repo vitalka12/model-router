@@ -33,7 +33,7 @@ class ExecutorFinanceTests(unittest.TestCase):
         self.runtime = AgentRuntime(self.root / "runtime", clock=lambda: 1000)
         self.runtime.initialize()
         self.runtime.register_agent("anna", "cliner24", "director",
-                                    models=("m1",), tools=(), budget_kopecks=1000)
+                                    models=("m1",), tools=("crm",), budget_kopecks=1000)
         self.job = self.runtime.submit("cliner24", "anna", "synthetic job")
         self.approval = None
 
@@ -64,3 +64,19 @@ class ExecutorFinanceTests(unittest.TestCase):
         self.assertEqual(done["state"], "done")
         self.assertEqual(done["cost_kopecks"], 10)
         self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "settled")
+
+
+    def test_step_budget_cannot_exceed_approval(self):
+        executor = AgentExecutor(
+            self.runtime,
+            lambda *_, **kw: ({"text": "tool", "tool": {"name": "crm", "arguments": {}},
+                               "cost_kopecks": 60} if not kw.get("context")
+                              else {"text": "done", "cost_kopecks": 60}),
+            tool_executor=lambda n, a: {"ok": True},
+            financial=self.bridge, provisioner=self.provisioner,
+        )
+        self.assertIsNone(executor.run_once("cliner24", "anna"))
+        self.gateway.decide(self.approval, "approved")
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["state"], "failed")
+        self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "uncertain")

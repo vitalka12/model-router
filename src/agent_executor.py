@@ -78,14 +78,19 @@ class AgentExecutor:
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="dispatch_denied")
             response = self.model(model_id, job["goal"], tuple(agent["tools"]))
-            history, total_cost, steps = [], 0, 0
+            history, total_cost, steps, step_index = [], 0, 0, 0
             while True:
                 steps += 1
                 if steps > self.max_steps:
                     raise ExecutorError("tool step limit exceeded")
                 if not isinstance(response, dict) or "text" not in response:
                     raise ExecutorError("invalid model response")
-                total_cost += response.get("cost_kopecks", 0)
+                step_cost = response.get("cost_kopecks", 0)
+                total_cost += step_cost
+                if self.financial is not None:
+                    self.financial.record_step(project_id, job["job_id"],
+                                               step_index, step_cost)
+                step_index += 1
                 tool = response.get("tool")
                 if tool is None:
                     break

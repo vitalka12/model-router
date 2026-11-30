@@ -36,6 +36,10 @@ class AgentFinanceBridge:
                 approval_id TEXT NOT NULL, reservation_id TEXT, request_id TEXT,
                 state TEXT NOT NULL, max_cost_kopecks INTEGER NOT NULL,
                 actual_cost_kopecks INTEGER, request_bytes BLOB, updated_at INTEGER NOT NULL) STRICT""")
+            c.execute("""CREATE TABLE IF NOT EXISTS steps(
+                job_id TEXT NOT NULL, step_no INTEGER NOT NULL,
+                cost_kopecks INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                PRIMARY KEY(job_id, step_no)) STRICT""")
             existing = {row[1] for row in c.execute("PRAGMA table_info(outbox)")}
             if "request_bytes" not in existing:
                 c.execute("ALTER TABLE outbox ADD COLUMN request_bytes BLOB")
@@ -111,6 +115,26 @@ class AgentFinanceBridge:
             c.execute("UPDATE outbox SET state='dispatched', updated_at=? WHERE job_id=?",
                       (self._clock(), job_id))
         return True
+
+    def record_step(self, project_id, job_id, step_no, cost_kopecks):
+        if type(step_no) is not int or step_no < 0 or type(cost_kopecks) is not int or cost_kopecks < 0:
+            raise FinanceBridgeError("invalid step")
+        row = self._row(project_id, job_id)
+        if row["state"] != "dispatched":
+            raise FinanceBridgeError("operation is not dispatched")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            used = c.execute("SELECT COALESCE(SUM(cost_kopecks),0) FROM steps WHERE job_id=?",
+                             (job_id,)).fetchone()[0]
+            if used + cost_kopecks > row["max_cost_kopecks"]:
+                raise FinanceBridgeError("approved step budget exceeded")
+            c.execute("INSERT INTO steps(job_id,step_no,cost_kopecks,created_at) VALUES(?,?,?,?)",
+                      (job_id, step_no, cost_kopecks, self._clock()))
+        decision = self.finance.check_budget(cost_kopecks)
+        if not decision["allowed"]:
+            raise FinanceBridgeError(decision["reason"])
+        return {"job_id": job_id, "step_no": step_no, "cost_kopecks": cost_kopecks,
+                "used_kopecks": used + cost_kopecks, "max_cost_kopecks": row["max_cost_kopecks"]}
 
     def settle(self, project_id, job_id, actual_cost_kopecks):
         row = self._row(project_id, job_id)
