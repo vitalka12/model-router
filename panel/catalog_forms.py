@@ -33,7 +33,7 @@ class FormSizeError(ValueError):
     pass
 
 
-async def read_catalog_form(request, fields, max_bytes=MAX_FORM_BYTES):
+async def read_catalog_form(request, fields, max_bytes=MAX_FORM_BYTES, optional=()):
     if type(max_bytes) is not int or not 0 < max_bytes <= 65536:
         raise ValueError("Invalid form limit")
 
@@ -80,7 +80,10 @@ async def read_catalog_form(request, fields, max_bytes=MAX_FORM_BYTES):
 
         result[key] = value
 
-    required = fields - {"allow_local"}
+    optional = set(optional)
+    if not optional <= set(fields):
+        raise CatalogValidationError("Invalid optional fields")
+    required = set(fields) - {"allow_local"} - optional
 
     if not required.issubset(result):
         raise CatalogValidationError(

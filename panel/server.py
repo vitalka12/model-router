@@ -88,6 +88,16 @@ templates.filters["epoch"] = format_epoch
 templates.filters["duration"] = format_duration
 
 
+def panel_error(message, *, status_code=400, title="Ошибка",
+                back_url="/providers", back_label="Назад"):
+    return HTMLResponse(
+        templates.get_template("error.html").render(
+            title=title, message=message, back_url=back_url,
+            back_label=back_label),
+        status_code=status_code,
+    )
+
+
 def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     app = FastAPI(
         title="MODEL ROUTER",
@@ -1201,28 +1211,75 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         session = owner.get_session(token)
         if session is None:
             return HTMLResponse("Access denied", status_code=403)
+        provider_id = ""
         try:
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","provider_id","key","replace","confirmed",
-            }), max_bytes=65536)
+            }), max_bytes=65536, optional={"replace"})
             if not owner.verify_csrf(token, form["csrf_token"]):
-                return HTMLResponse("Invalid CSRF token", status_code=403)
+                return panel_error("Сессия формы устарела. Вернитесь и откройте форму заново.",
+                                   status_code=403)
             if form["confirmed"] != "1":
-                raise CatalogValidationError("Confirmation required")
+                return panel_error("Подтвердите запись ключа.", status_code=400)
             provider_id = CatalogManagementService.validate_id(form["provider_id"])
-            replace = form["replace"] == "1"
+            replace = form.get("replace", "0") in {"1", "on", "true"}
             await run_in_threadpool(keys.import_key, provider_id, form["key"], replace)
         except FormSizeError:
-            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+            return panel_error("Превышен допустимый размер запроса.", status_code=413)
         except KeyImportError as error:
             message = describe_key_error(error)
             status_code = 503 if ("DPAPI" in message or "хранилище" in message) else 400
-            return HTMLResponse(message, status_code=status_code)
+            back = ("/providers/key?provider_id=" + provider_id if provider_id
+                    else "/providers")
+            return panel_error(message, status_code=status_code,
+                               title="Ключ не сохранён", back_url=back,
+                               back_label="К форме ключа")
         except (CatalogValidationError, ValueError, KeyError):
-            return HTMLResponse("Некорректные параметры формы ключа.", status_code=400)
+            return panel_error(
+                "Форма отправлена неполностью. Проверьте провайдера, ключ и подтверждение.",
+                status_code=400, title="Ключ не сохранён", back_url="/providers")
         except Exception:
-            return HTMLResponse("Защищённое хранилище ключей недоступно.", status_code=503)
+            return panel_error(
+                "Защищённое хранилище ключей недоступно. Откройте форму ключа и проверьте диагностику DPAPI.",
+                status_code=503, title="Ключ не сохранён", back_url="/providers")
         return RedirectResponse("/providers/key?provider_id=" + provider_id, status_code=303)
+
+    @app.post("/providers/key/delete")
+    async def provider_key_delete(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        provider_id = ""
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","provider_id","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return panel_error("Сессия формы устарела. Вернитесь и откройте форму заново.",
+                                   status_code=403)
+            if form["confirmed"] != "1":
+                return panel_error("Подтвердите удаление ключа.", status_code=400)
+            provider_id = CatalogManagementService.validate_id(form["provider_id"])
+            await run_in_threadpool(keys.delete_key, provider_id)
+        except FormSizeError:
+            return panel_error("Превышен допустимый размер запроса.", status_code=413)
+        except KeyImportError as error:
+            message = describe_key_error(error)
+            back = ("/providers/key?provider_id=" + provider_id if provider_id
+                    else "/providers")
+            return panel_error(message, status_code=400,
+                               title="Ключ не удалён", back_url=back,
+                               back_label="К форме ключа")
+        except (CatalogValidationError, ValueError, KeyError):
+            return panel_error("Некорректные параметры удаления ключа.",
+                               status_code=400, title="Ключ не удалён",
+                               back_url="/providers")
+        except Exception:
+            return panel_error("Защищённое хранилище ключей недоступно.",
+                               status_code=503, title="Ключ не удалён",
+                               back_url="/providers")
+        return RedirectResponse("/providers/key?provider_id=" + provider_id,
+                                status_code=303)
 
     @app.get("/activity/finance/operation")
     async def financial_operation(request: Request):
@@ -1642,7 +1699,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","project_id","agent_id","role","parent_id","models","tools",
                 "budget","temporary","ttl","confirmed",
-            }))
+            }), optional={"temporary"})
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
@@ -1652,7 +1709,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 parent_id=form["parent_id"] or None,
                 models=project_lists(form["models"]), tools=project_lists(form["tools"]),
                 budget_kopecks=parse_integer(form["budget"], 0, MAX_SQLITE_INTEGER),
-                temporary=form["temporary"] == "1",
+                temporary=form.get("temporary", "0") in {"1", "on", "true"},
                 ttl_seconds=int(form["ttl"]) if form["ttl"] else None,
             )
         except FormSizeError:
@@ -2038,7 +2095,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         try:
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","project_id","auto_recover","mode","confirmed",
-            }))
+            }), optional={"auto_recover"})
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
@@ -2046,7 +2103,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             if form["mode"] not in {"synthetic", "real"}:
                 raise CatalogValidationError("Invalid mode")
             await run_in_threadpool(app.state.runner.start, form["project_id"],
-                                    auto_recover=form["auto_recover"] == "1",
+                                    auto_recover=form.get("auto_recover", "0") in {"1", "on", "true"},
                                     mode=form["mode"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
@@ -2086,7 +2143,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         try:
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","project_id","auto_recover","mode","confirmed",
-            }))
+            }), optional={"auto_recover"})
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
@@ -2094,7 +2151,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             if form["mode"] not in {"synthetic", "real"}:
                 raise CatalogValidationError("Invalid mode")
             await run_in_threadpool(app.state.runner.restart, form["project_id"],
-                                    auto_recover=form["auto_recover"] == "1",
+                                    auto_recover=form.get("auto_recover", "0") in {"1", "on", "true"},
                                     mode=form["mode"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
@@ -2112,13 +2169,13 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         try:
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","enabled","confirmed",
-            }))
+            }), optional={"enabled"})
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
                 raise CatalogValidationError("Confirmation required")
             await run_in_threadpool(app.state.runner.set_auto_recover,
-                                    form["enabled"] == "1")
+                                    form.get("enabled", "0") in {"1", "on", "true"})
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
         except (CatalogValidationError, ValueError):

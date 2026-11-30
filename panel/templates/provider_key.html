@@ -34,6 +34,14 @@
                 <button type="submit">Сохранить ключ в DPAPI</button>
             </form>
             <p>Сетевые запросы при сохранении не выполняются.</p>
+            {% if provider.registered %}
+            <form method="post" action="/providers/key/delete">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="provider_id" value="{{ provider.provider_id }}">
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю удаление ключа</label>
+                <button type="submit">Удалить ключ из DPAPI</button>
+            </form>
+            {% endif %}
         </section>
     </main>
 </body>

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
 
@@ -64,7 +65,10 @@ class PanelKeyTests(unittest.TestCase):
                          'DPAPI self-test: успешно', 'Vault доступен для записи: да'):
             self.assertIn(fragment, page.text)
         key = "sk-test-panel-fixture-1"
-        response = self.post({"key": key, "replace": "", "confirmed": "1"})
+        response = self.client.post("/providers/key", data={
+            "csrf_token": self.csrf, "provider_id": PROVIDER,
+            "key": key, "confirmed": "1",
+        }, headers={"Origin": ORIGIN}, follow_redirects=False)
         self.assertEqual(response.status_code, 303)
         self.assertNotIn(key, response.text)
         self.assertEqual(self.store().get_secret(PROVIDER), key)
@@ -91,6 +95,7 @@ class PanelKeyTests(unittest.TestCase):
         response = self.post({"key": bad, "replace": "", "confirmed": "1"})
         self.assertEqual(response.status_code, 400)
         self.assertIn("пробелы", response.text)
+        self.assertIn("<!DOCTYPE html>", response.text)
         self.assertNotIn(bad, response.text)
         self.assertEqual(self.store().provider_key_status(PROVIDER)["status"], "absent")
 
@@ -108,7 +113,7 @@ class PanelKeyTests(unittest.TestCase):
             "key": "sk-test-x", "replace": "",
         }, headers={"Origin": ORIGIN})
         self.assertEqual(response.status_code, 400)
-        self.assertIn("Некорректные параметры формы", response.text)
+        self.assertIn("Форма отправлена неполностью", response.text)
         response = self.client.post("/providers/key", data={
             "csrf_token": "wrong", "provider_id": PROVIDER,
             "key": "sk-test-x", "replace": "", "confirmed": "1",
@@ -127,6 +132,47 @@ class PanelKeyTests(unittest.TestCase):
         page = self.client.get("/providers/key", params={"provider_id": PROVIDER})
         self.assertIn("Ключ не зарегистрирован", page.text)
         self.assertNotIn(key, page.text)
+
+    def test_06_optional_checkboxes_from_browser(self):
+        response = self.client.post("/activity/employees/create", data={
+            "csrf_token": self.csrf, "project_id": "cliner24",
+            "agent_id": "panel_agent", "role": "director", "parent_id": "",
+            "models": "", "tools": "", "budget": "0", "ttl": "",
+            "confirmed": "1",
+        }, headers={"Origin": ORIGIN}, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        auto = self.client.post("/activity/executor/auto", data={
+            "csrf_token": self.csrf, "confirmed": "1",
+        }, headers={"Origin": ORIGIN}, follow_redirects=False)
+        self.assertEqual(auto.status_code, 303)
+        self.assertFalse(self.service.services["runner"].status()["auto_recover"])
+
+    def test_08_form_delete_round_trip(self):
+        key = "sk-test-form-delete"
+        self.assertEqual(self.post({"key": key, "replace": "",
+                                    "confirmed": "1"}).status_code, 303)
+        response = self.client.post("/providers/key/delete", data={
+            "csrf_token": self.csrf, "provider_id": PROVIDER, "confirmed": "1",
+        }, headers={"Origin": ORIGIN}, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.store().provider_key_status(PROVIDER)["status"], "absent")
+        page = self.client.get("/providers/key", params={"provider_id": PROVIDER})
+        self.assertIn("Ключ не зарегистрирован", page.text)
+        self.assertNotIn("Удалить ключ из DPAPI", page.text)
+        self.assertNotIn(key, page.text)
+
+    def test_09_raw_browser_encoding_without_replace(self):
+        key = "sk-test-browser-raw"
+        body = urlencode({"csrf_token": self.csrf, "provider_id": PROVIDER,
+                          "key": key, "confirmed": "1"}).encode("ascii")
+        response = self.client.post(
+            "/providers/key", content=body,
+            headers={"Origin": ORIGIN,
+                     "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+            follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertNotIn(key, response.text)
+        self.assertEqual(self.store().get_secret(PROVIDER), key)
 
     def test_06_key_not_in_logs_or_reports(self):
         key = "sk-test-log-private"

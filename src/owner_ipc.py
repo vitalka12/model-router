@@ -55,7 +55,7 @@ _WRITE = {
     "approvals": {"decide"},
     "shutdown": {"trigger", "resume"},
     "finance": {"set_daily_limit", "set_paid_requests"},
-    "keys": {"import_key"},
+    "keys": {"import_key", "delete_key"},
     "queue": {"recover", "cancel", "set_priority"},
     "installer": {"apply", "remove"},
     "mailbox": {"assign", "cancel"},
@@ -259,6 +259,13 @@ class OwnerService:
             raise ValueError("invalid replace flag")
         return store_provider_key_value(self.db.db_path, self._key_vault(),
                                         provider_id, value, replace=replace)
+
+    def delete_key(self, provider_id):
+        """Owner-panel key deletion. Only metadata is returned."""
+        from src.finance import validate_identifier
+        from src.key_import import delete_provider_key
+        validate_identifier(provider_id, "provider_id")
+        return delete_provider_key(self.db.db_path, self._key_vault(), provider_id)
 
     def key_storage_status(self):
         """DPAPI diagnostics only; no key or ciphertext is returned."""

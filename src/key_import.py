@@ -51,6 +51,7 @@ _SAFE_MESSAGES = {
     "provider is archived": "Провайдер архивирован.",
     "key already present; use replace":
         "Ключ уже сохранён. Установите галочку «Заменить существующий ключ».",
+    "key not present": "Ключ не зарегистрирован; удалять нечего.",
     "protected storage is unavailable":
         "Защищённое хранилище DPAPI недоступно. Проверьте профиль Windows и права на vault.",
     "provider unavailable": "Провайдер недоступен для записи ключа.",
@@ -157,6 +158,26 @@ def store_provider_key_value(database, vault, provider_id, value, *, replace=Fal
         raise KeyStorageUnavailable("protected storage is unavailable") from None
     finally:
         secret = None
+    return store.provider_key_status(provider_id)
+
+
+def delete_provider_key(database, vault, provider_id, *, expected_revision=None):
+    """Delete one provider key from DPAPI and its SQLite reference."""
+    if not isinstance(provider_id, str) or not _PROVIDER.fullmatch(provider_id):
+        raise KeyFormatError("invalid provider id")
+    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+                        directory=Path(vault))
+    if not store.is_available():
+        raise KeyStorageUnavailable("Windows DPAPI is unavailable")
+    try:
+        status = store.provider_key_status(provider_id)
+        if status["status"] == "absent":
+            raise KeyProviderMissing("key not present")
+        store.delete_secret(provider_id, expected_revision=expected_revision)
+    except KeyError:
+        raise KeyProviderMissing("provider not found") from None
+    except SecretStoreUnavailableError:
+        raise KeyStorageUnavailable("protected storage is unavailable") from None
     return store.provider_key_status(provider_id)
 
 
