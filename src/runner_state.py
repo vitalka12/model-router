@@ -92,7 +92,11 @@ class RunnerState:
             c.execute("""CREATE TABLE IF NOT EXISTS control(
                 id INTEGER PRIMARY KEY CHECK(id=1), desired TEXT NOT NULL,
                 project_id TEXT NOT NULL, auto_recover INTEGER NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'synthetic',
                 updated_at INTEGER NOT NULL) STRICT""")
+            control_columns = {row[1] for row in c.execute("PRAGMA table_info(control)")}
+            if "mode" not in control_columns:
+                c.execute("ALTER TABLE control ADD COLUMN mode TEXT NOT NULL DEFAULT 'synthetic'")
             c.execute("""CREATE TABLE IF NOT EXISTS status(
                 id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER,
                 status TEXT NOT NULL, started_at INTEGER, heartbeat_at INTEGER,
@@ -122,13 +126,16 @@ class RunnerState:
     def control(self):
         return self.read()["control"]
 
-    def request_run(self, project_id, auto_recover=None):
+    def request_run(self, project_id, auto_recover=None, mode="synthetic"):
+        if mode not in {"synthetic", "real"}:
+            raise RunnerStateError("invalid executor mode")
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
             current = c.execute("SELECT auto_recover FROM control WHERE id=1").fetchone()[0]
             value = current if auto_recover is None else int(bool(auto_recover))
-            c.execute("UPDATE control SET desired='run',project_id=?,auto_recover=?,updated_at=? "
-                      "WHERE id=1", (project_id, value, self._clock()))
+            c.execute("UPDATE control SET desired='run',project_id=?,auto_recover=?,mode=?,"
+                      "updated_at=? WHERE id=1",
+                      (project_id, value, mode, self._clock()))
         return self.control()
 
     def request_stop(self, *, restart=False):

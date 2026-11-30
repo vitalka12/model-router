@@ -2029,14 +2029,17 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             return HTMLResponse("Access denied", status_code=403)
         try:
             form = await read_catalog_form(request, frozenset({
-                "csrf_token","project_id","auto_recover","confirmed",
+                "csrf_token","project_id","auto_recover","mode","confirmed",
             }))
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
                 raise CatalogValidationError("Confirmation required")
+            if form["mode"] not in {"synthetic", "real"}:
+                raise CatalogValidationError("Invalid mode")
             await run_in_threadpool(app.state.runner.start, form["project_id"],
-                                    auto_recover=form["auto_recover"] == "1")
+                                    auto_recover=form["auto_recover"] == "1",
+                                    mode=form["mode"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
         except (CatalogValidationError, ValueError):
@@ -2074,14 +2077,17 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             return HTMLResponse("Access denied", status_code=403)
         try:
             form = await read_catalog_form(request, frozenset({
-                "csrf_token","project_id","auto_recover","confirmed",
+                "csrf_token","project_id","auto_recover","mode","confirmed",
             }))
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
                 raise CatalogValidationError("Confirmation required")
+            if form["mode"] not in {"synthetic", "real"}:
+                raise CatalogValidationError("Invalid mode")
             await run_in_threadpool(app.state.runner.restart, form["project_id"],
-                                    auto_recover=form["auto_recover"] == "1")
+                                    auto_recover=form["auto_recover"] == "1",
+                                    mode=form["mode"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
         except (CatalogValidationError, ValueError):

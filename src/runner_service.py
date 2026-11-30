@@ -88,6 +88,7 @@ class RunnerService:
             "pid": status.get("pid"),
             "project_id": control["project_id"],
             "backend": status.get("backend") or "synthetic",
+            "mode": control.get("mode", "synthetic"),
             "started_at": started,
             "uptime_seconds": uptime,
             "heartbeat_age": age,
@@ -99,8 +100,10 @@ class RunnerService:
             "log_tail": self._log_tail(),
         }
 
-    def start(self, project_id="cliner24", *, auto_recover=None):
+    def start(self, project_id="cliner24", *, auto_recover=None, mode="synthetic"):
         project_id = self._project(project_id)
+        if mode not in {"synthetic", "real"}:
+            raise RunnerServiceError("invalid executor mode")
         if auto_recover is not None and type(auto_recover) is not bool:
             raise RunnerServiceError("invalid auto recovery flag")
         data = self.state.read()
@@ -111,7 +114,7 @@ class RunnerService:
         if not probe.acquire():
             raise RunnerServiceError("executor lock is still held")
         probe.release()
-        self.state.request_run(project_id, auto_recover)
+        self.state.request_run(project_id, auto_recover, mode=mode)
         self.state.mark_starting(project_id)
         self.runner_dir.mkdir(parents=True, exist_ok=True)
         command = [
@@ -119,7 +122,7 @@ class RunnerService:
             "--db-path", self.db_path,
             "--runtime-dir", str(self.runtime_dir),
             "--runner-dir", str(self.runner_dir),
-            "--project", project_id,
+            "--project", project_id, "--mode", mode,
             "--log-file", str(self.log_path),
         ]
         flags = 0
@@ -146,7 +149,8 @@ class RunnerService:
         self.state.request_stop()
         return self.status()
 
-    def restart(self, project_id="cliner24", *, auto_recover=None, timeout=15):
+    def restart(self, project_id="cliner24", *, auto_recover=None,
+                mode="synthetic", timeout=15):
         self.state.request_stop(restart=True)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -156,7 +160,7 @@ class RunnerService:
             time.sleep(0.1)
         else:
             raise RunnerServiceError("executor did not stop in time")
-        return self.start(project_id, auto_recover=auto_recover)
+        return self.start(project_id, auto_recover=auto_recover, mode=mode)
 
     def set_auto_recover(self, enabled):
         return self.state.set_auto_recover(enabled)

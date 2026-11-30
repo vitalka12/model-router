@@ -828,3 +828,13 @@ Agent Executor теперь выполняет цикл model → tool → resul
 ## 30.11.2026 — итоговая регрессия после фонового исполнителя
 
 Полная локальная регрессия: 977 тестов, 976 успешных, 0 ошибок, 1 прежний пропуск Windows symlink, 219.142 секунды. Добавлены проверки реального запуска и остановки фонового процесса, блокировки второго экземпляра, ожидания approval без повторных попыток, emergency stop, paid policy, панельного цикла и готовности провайдеров. Реальные ключи, платные API, рабочая БД, инфраструктура, main/develop и CLINER24-prod-copy не изменялись.
+
+## 01.12.2026 — production OpenAI-совместимый адаптер
+
+Добавлены `src/openai_compat.py`, `src/provider_exchange.py`, `src/production_model.py`, `src/agent_toolbox.py`. Адаптер строит реальный Chat Completions запрос с tools, принимает tool_calls, возвращает tool-результаты в следующем сообщении, поддерживает многошаговый цикл, SSE-streaming с обязательным usage, обычный режим, cached/reasoning токены, 401/429/5xx, Retry-After и тайм-ауты. Совместимость модели с tools/streaming/reasoning проверяется по capability каталога, без предположения о полной совместимости.
+
+`ProductionModel` подключает адаптер к `AgentExecutor`: ключ читается только из DPAPI, провайдер/модель должны быть проверены и активны, тариф известен. Стоимость считается по фактическому usage; превышение пошаговой оценки — финансовый инцидент. В реальном режиме нет автоматического разрешения оплаты и нет повторной отправки после dispatch. Anna получает team tools (assign_task, create_temp_agent, get_task_result и др.) и внешние инструменты только при явной передаче владельцем.
+
+В панели исполнителя появился выбор режима synthetic/real; по умолчанию synthetic. Real-gate блокирует запуск с причинами `api_key_absent`, `provider_not_ready`, `model_not_ready`, `model_tool_capability_missing`, `real_model_not_configured`. Readiness провайдеров показывает модели с tools/streaming/reasoning.
+
+Проверки: `tests.test_openai_compat` 7/7, `tests.test_real_executor` 6/6 (включая реальный daemon-цикл через локальный HTTP-имитатор), `tests.test_provider_readiness` 5/5. Полная регрессия: 991 тест, 990 успешных, 0 ошибок, 1 прежний пропуск, 340.636 секунды.

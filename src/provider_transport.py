@@ -123,11 +123,11 @@ _ACTIVE_EXCHANGES = BoundedSemaphore(8)
 
 
 def exchange_pinned(protocol, endpoint, request, resolver, *, allow_local=False, timeout=5,
-                    cancel=None, stream=False):
+                    cancel=None, stream=False, headers=None):
     """Bound caller wait and outstanding workers, even for blocking DNS."""
     if type(timeout) not in (int, float) or not 0 < timeout <= 30:
         raise AdapterConfigurationError("Invalid HTTP timeout")
-    if stream and protocol != "openai_responses":
+    if stream and protocol not in {"openai_responses", "openai_compatible"}:
         raise AdapterConfigurationError("Streaming protocol unavailable")
     deadline = monotonic() + timeout
     if cancel is not None and cancel.is_set():
@@ -151,7 +151,7 @@ def exchange_pinned(protocol, endpoint, request, resolver, *, allow_local=False,
             result.append((True, _exchange_pinned(
                 protocol, endpoint, request, resolver, allow_local=allow_local,
                 deadline=deadline, stop=stop, publish_socket=publish_socket, stream=stream,
-                sending=sending,
+                sending=sending, headers=headers,
             )))
         except BaseException as error:
             result.append((False, error))
@@ -189,9 +189,27 @@ def exchange_pinned(protocol, endpoint, request, resolver, *, allow_local=False,
             raise value
 
 
+_SAFE_HEADERS = frozenset({"authorization", "content-type", "accept", "x-api-key"})
+
+
+def _validated_headers(headers):
+    if headers is None:
+        return {}
+    if not isinstance(headers, dict) or len(headers) > 8:
+        raise AdapterConfigurationError("Invalid provider headers")
+    result = {}
+    for key, value in headers.items():
+        if (not isinstance(key, str) or key.lower() not in _SAFE_HEADERS
+                or not isinstance(value, str) or not 1 <= len(value) <= 8192
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+            raise AdapterConfigurationError("Invalid provider header")
+        result[key] = value
+    return result
+
+
 def _exchange_pinned(protocol, endpoint, request, resolver, *, allow_local, deadline,
-                     stop, publish_socket, stream, sending):
-    """Low-level HTTP exchange; no provider credentials or automatic retry."""
+                     stop, publish_socket, stream, sending, headers=None):
+    """Low-level HTTP exchange; no automatic retry and no credential logging."""
     if not isinstance(request, dict) or request.keys() != {"method", "path", "body"}:
         raise AdapterConfigurationError("Invalid HTTP request")
     path, body = request["path"], request["body"]
@@ -244,8 +262,10 @@ def _exchange_pinned(protocol, endpoint, request, resolver, *, allow_local, dead
             return super().send(data)
 
     connection = PinnedConnection(destination.hostname, destination.port, timeout=remaining())
+    request_headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
+    request_headers.update(_validated_headers(headers))
     try:
-        connection.request("POST", path, body=body, headers={"Content-Type": "application/json", "Accept-Encoding": "identity"})
+        connection.request("POST", path, body=body, headers=request_headers)
         remaining()
         if connection.sock is not None:
             connection.sock.settimeout(remaining())
@@ -257,7 +277,10 @@ def _exchange_pinned(protocol, endpoint, request, resolver, *, allow_local, dead
         if stream:
             if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "text/event-stream":
                 raise AdapterConfigurationError("Invalid streaming content type")
-            reply = _read_responses_stream(response, remaining)
+            if protocol == "openai_responses":
+                reply = _read_responses_stream(response, remaining)
+            else:
+                reply = _read_chat_stream(response, remaining)
         else:
             reply = response.read(1048577)
         remaining()
@@ -268,6 +291,28 @@ def _exchange_pinned(protocol, endpoint, request, resolver, *, allow_local, dead
         return reply
     finally:
         connection.close()
+
+
+def _read_chat_stream(response, remaining):
+    """Read a bounded OpenAI-compatible SSE body without interpreting it."""
+    total = 0
+    chunks = []
+    while True:
+        remaining()
+        raw = response.readline(65538)
+        remaining()
+        if not raw:
+            break
+        total += len(raw)
+        if total > 1048576 or not raw.endswith(b"\n"):
+            raise AdapterConfigurationError("Streaming limit or partial line")
+        chunks.append(raw)
+        if raw.strip() == b"data: [DONE]":
+            break
+    body = b"".join(chunks)
+    if b"data: [DONE]" not in body:
+        raise AdapterConfigurationError("Incomplete chat stream")
+    return body
 
 
 def _read_responses_stream(response, remaining):

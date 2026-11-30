@@ -23,12 +23,16 @@ from uuid import uuid4
 
 from src.agent_executor import AgentExecutor
 from src.agent_finance import AgentFinanceBridge
-from src.agent_runtime import AgentRuntime
+from src.agent_toolbox import AgentToolbox, TEAM_TOOL_NAMES
 from src.approval import ApprovalGateway
 from src.database import DatabaseManager
 from src.employee_service import EmployeeService
 from src.finance import FinanceController
+from src.openai_compat import supports_tools
 from src.paid_policy import PaidPolicy
+from src.production_model import (
+    ProductionModel, make_cost_estimator, make_secret_store,
+)
 from src.provider_catalog import ProviderCatalog
 from src.runner_state import RunnerLock, RunnerState, RunnerStateError
 from src.shutdown import EmergencyShutdown
@@ -65,11 +69,13 @@ class SyntheticBackend:
 class RunnerProvisioner:
     """Creates one task/attempt/approval per Agent Runtime job."""
 
-    def __init__(self, db, catalog, gateway, *, max_cost_kopecks=MAX_APPROVAL_KOPECKS):
+    def __init__(self, db, catalog, gateway, *, max_cost_kopecks=MAX_APPROVAL_KOPECKS,
+                 estimator=None):
         self.db, self.catalog, self.gateway = db, catalog, gateway
         if type(max_cost_kopecks) is not int or not 0 <= max_cost_kopecks <= 1000000:
             raise RunnerError("invalid approval limit")
         self.max_cost_kopecks = max_cost_kopecks
+        self.estimator = estimator if callable(estimator) else (lambda *_: 1)
 
     def __call__(self, project_id, job, agent, model_id):
         model = next((item for item in self.catalog.list_models()
@@ -79,6 +85,12 @@ class RunnerProvisioner:
         provider_id = model["provider_id"]
         task_id = "task-" + uuid4().hex
         attempt_id = "att-" + uuid4().hex
+        try:
+            step_estimate = self.estimator(model_id, job["goal"])
+        except Exception:
+            raise RunnerError("tariff unavailable") from None
+        steps = max(1, int(agent.get("max_steps", 5)))
+        approval_limit = min(1000000, max(1, step_estimate) * steps)
         with self.db.transaction() as c:
             c.execute("INSERT INTO tasks(task_id,user_query_hash,financial_date_msk) "
                       "VALUES (?, 'synthetic', ?)",
@@ -88,27 +100,36 @@ class RunnerProvisioner:
         approval = self.gateway.create(
             task_id=task_id, attempt_id=attempt_id, provider_id=provider_id,
             model_id=model_id, request_bytes=REQUEST_BYTES,
-            max_cost_kopecks=self.max_cost_kopecks,
+            max_cost_kopecks=approval_limit,
         )
         self.gateway.submit(approval)
         return {"task_id": task_id, "attempt_id": attempt_id, "approval_id": approval,
                 "request_bytes": REQUEST_BYTES,
-                "max_cost_kopecks": self.max_cost_kopecks}
+                "max_cost_kopecks": approval_limit}
 
 
 class RunnerDaemon:
     def __init__(self, db_path, runtime_dir, runner_dir, *, project="cliner24",
-                 interval=2, max_parallel=2, clock=None):
+                 interval=2, max_parallel=2, clock=None, mode="synthetic",
+                 exchange_factory=None, secret_store=None, external_tools=None,
+                 external_schemas=None):
         if not isinstance(project, str) or not PROJECT.fullmatch(project):
             raise RunnerError("invalid project")
         if type(interval) not in (int, float) or not 0.2 <= interval <= 60:
             raise RunnerError("invalid interval")
+        if mode not in {"synthetic", "real"}:
+            raise RunnerError("invalid mode")
         self.db_path = str(db_path)
         self.runtime_dir = Path(runtime_dir)
         self.runner_dir = Path(runner_dir)
         self.project = project
         self.interval = interval
         self.max_parallel = max_parallel
+        self.mode = mode
+        self.exchange_factory = exchange_factory
+        self.secret_store = secret_store
+        self.external_tools = external_tools
+        self.external_schemas = external_schemas
         self._clock = clock if callable(clock) else lambda: int(time.time())
         self.state = RunnerState(self.runner_dir, clock=self._clock)
         self.log = logging.getLogger("model-router-runner")
@@ -123,14 +144,60 @@ class RunnerDaemon:
         self.bridge.initialize()
         self.service = EmployeeService(self.runtime_dir, max_parallel=self.max_parallel)
         self.runtime = self.service.runtime
-        self.provisioner = RunnerProvisioner(self.db, self.catalog, self.approvals)
-        self.backend = SyntheticBackend()
+        if self.mode == "real":
+            self.secret_store = self.secret_store or make_secret_store(
+                self.db_path, os.environ.get("MODEL_ROUTER_KEY_VAULT")
+                or Path(self.db_path).parent / "key-vault")
+            toolbox = AgentToolbox(self.runtime, external=self.external_tools,
+                                   external_schemas=self.external_schemas)
+            estimator = make_cost_estimator(self.catalog)
+            self.backend = ProductionModel(
+                self.catalog, self.secret_store, toolbox,
+                exchange_factory=self.exchange_factory,
+            )
+            tool_executor = toolbox
+        else:
+            estimator = lambda *_: 1
+            self.backend = SyntheticBackend()
+            tool_executor = self.backend.tool
+        self.provisioner = RunnerProvisioner(self.db, self.catalog, self.approvals,
+                                             estimator=estimator)
         self.executor = AgentExecutor(
-            self.runtime, self.backend, tool_executor=self.backend.tool,
+            self.runtime, self.backend, tool_executor=tool_executor,
             financial=self.bridge, provisioner=self.provisioner,
-            cost_estimator=lambda *_: 1,
+            cost_estimator=estimator,
             context_builder=self.service.context_builder,
         )
+
+    def _real_gate(self):
+        if self.secret_store is None:
+            return "api_key_unavailable"
+        for agent in self.runtime.list_agents(self.project):
+            if not agent["active"] or not agent["models"]:
+                continue
+            model_id = agent["models"][0]
+            try:
+                model = self.catalog.model_configuration(model_id)
+                state = self.catalog.model_state_snapshot(model_id)
+                provider = self.catalog.get_provider_configuration(model["provider_id"])
+                if not state["is_active"] or not state["verified"]:
+                    return "model_not_ready"
+                if (not provider["is_active"] or not provider["verified"]
+                        or provider["protocol"] != "openai_compatible"
+                        or not provider["base_url"]):
+                    return "provider_not_ready"
+                if self.secret_store.provider_key_status(provider["provider_id"])[
+                        "status"] != "present":
+                    return "api_key_absent"
+                needed = set(agent["tools"])
+                if "job.delegate" in agent.get("scopes", ()):
+                    needed.update(TEAM_TOOL_NAMES)
+                if needed and not supports_tools(model.get("capabilities") or ()):
+                    return "model_tool_capability_missing"
+                make_cost_estimator(self.catalog)(model_id, "readiness")
+            except Exception:
+                return "real_model_not_configured"
+        return None
 
     def _gate(self):
         if EmergencyShutdown(self.db).is_stopped():
@@ -140,6 +207,8 @@ class RunnerDaemon:
                 return "paid_requests_disabled"
         if not self.catalog.list_models():
             return "model_catalog_incomplete"
+        if self.mode == "real":
+            return self._real_gate()
         return None
 
     def _counts(self):
@@ -185,6 +254,7 @@ class RunnerDaemon:
 
     def run(self):
         self.state.initialize()
+        self.mode = self.state.control().get("mode", self.mode)
         lock = RunnerLock(self.state.lock_path)
         if not lock.acquire():
             self.log.error("executor lock is already held")
@@ -247,6 +317,7 @@ def main(argv=None):
     parser.add_argument("--runtime-dir", required=True)
     parser.add_argument("--runner-dir", required=True)
     parser.add_argument("--project", default="cliner24")
+    parser.add_argument("--mode", choices=("synthetic", "real"), default="synthetic")
     parser.add_argument("--interval", type=float, default=2.0)
     parser.add_argument("--max-parallel", type=int, default=2)
     parser.add_argument("--log-file")
@@ -260,7 +331,7 @@ def main(argv=None):
                         handlers=handlers)
     daemon = RunnerDaemon(args.db_path, args.runtime_dir, args.runner_dir,
                           project=args.project, interval=args.interval,
-                          max_parallel=args.max_parallel)
+                          max_parallel=args.max_parallel, mode=args.mode)
     return daemon.run()
 
 

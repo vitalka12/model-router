@@ -12,6 +12,8 @@ import inspect
 import threading
 import time
 
+from src.agent_toolbox import TEAM_TOOL_NAMES
+
 
 class ExecutorError(ValueError):
     pass
@@ -45,6 +47,28 @@ class AgentExecutor:
             self._accepts_memory = "memory" in inspect.signature(model).parameters
         except (TypeError, ValueError):
             self._accepts_memory = False
+        try:
+            parameters = inspect.signature(tool_executor).parameters if tool_executor else {}
+            self._tool_context = ("project_id" in parameters or "agent_id" in parameters
+                                  or any(p.kind is inspect.Parameter.VAR_KEYWORD
+                                         for p in parameters.values()))
+        except (TypeError, ValueError):
+            self._tool_context = False
+
+    def _abort_financial(self, project_id, job_id):
+        if self.financial is None:
+            return
+        try:
+            if self.financial.state(project_id, job_id) == "dispatched":
+                self.financial.recover(project_id, job_id)
+        except Exception:
+            pass
+
+    def _call_tool(self, name, arguments, project_id, agent_id):
+        if self._tool_context:
+            return self.tool_executor(name, arguments, project_id=project_id,
+                                      agent_id=agent_id)
+        return self.tool_executor(name, arguments)
 
     def _model(self, model_id, goal, tools, history, memory):
         kwargs = {"context": list(history)} if history else {}
@@ -121,9 +145,11 @@ class AgentExecutor:
                     raise ExecutorError("task time limit exceeded")
                 current = self.runtime.get_agent(project_id, agent_id)
                 if not current["active"]:
+                    self._abort_financial(project_id, job["job_id"])
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="agent revoked")
                 if model_id not in current["models"]:
+                    self._abort_financial(project_id, job["job_id"])
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="model revoked")
                 agent = current
@@ -131,7 +157,10 @@ class AgentExecutor:
                 if self.financial is not None:
                     self.financial.record_step(project_id, job["job_id"],
                                                step_index, estimate)
-                response = self._model(model_id, job["goal"], tuple(agent["tools"]),
+                available = set(agent["tools"])
+                if "job.delegate" in agent.get("scopes", ()):
+                    available.update(TEAM_TOOL_NAMES)
+                response = self._model(model_id, job["goal"], tuple(sorted(available)),
                                        history, memory_text)
                 if not isinstance(response, dict) or "text" not in response:
                     raise ExecutorError("invalid model response")
@@ -148,22 +177,38 @@ class AgentExecutor:
                     raise ExecutorError("step cost exceeds reserved estimate")
                 total_cost += step_cost
                 step_index += 1
-                tool = response.get("tool")
-                if tool is None:
+                calls = response.get("tool_calls")
+                if calls is None:
+                    legacy = response.get("tool")
+                    calls = [legacy] if legacy is not None else []
+                if not isinstance(calls, (list, tuple)) or len(calls) > 32:
+                    raise ExecutorError("invalid tool calls")
+                if not calls:
                     break
-                if not isinstance(tool, dict) or set(tool) != {"name", "arguments"}:
-                    raise ExecutorError("invalid tool call")
-                if tool["name"] not in agent["tools"]:
-                    return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
-                                               error="tool denied")
-                if self.tool_executor is None:
-                    return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
-                                               error="tool executor unavailable")
-                tool_calls += 1
-                if tool_calls > agent.get("max_tool_calls", 0):
-                    raise ExecutorError("tool call limit exceeded")
-                tool_result = self.tool_executor(tool["name"], tool["arguments"])
-                history.append({"tool": tool, "result": tool_result})
+                for call in calls:
+                    if (not isinstance(call, dict)
+                            or not set(call) <= {"name", "arguments", "id"}):
+                        raise ExecutorError("invalid tool call")
+                    if "name" not in call or "arguments" not in call:
+                        raise ExecutorError("invalid tool call")
+                    if call["name"] not in available:
+                        self._abort_financial(project_id, job["job_id"])
+                        return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
+                                                   error="tool denied")
+                    if self.tool_executor is None:
+                        self._abort_financial(project_id, job["job_id"])
+                        return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
+                                                   error="tool executor unavailable")
+                    tool_calls += 1
+                    if tool_calls > agent.get("max_tool_calls", 0):
+                        raise ExecutorError("tool call limit exceeded")
+                    tool_result = self._call_tool(call["name"], call["arguments"],
+                                                  project_id, agent_id)
+                    history.append({"tool": {"name": call["name"],
+                                             "arguments": call["arguments"]},
+                                    "result": tool_result,
+                                    "call_id": call.get("id"),
+                                    "assistant_text": str(response.get("text", ""))[:8192]})
             result = {"text": str(response["text"])[:8192], "model_id": model_id,
                       "tokens": dict(usage_totals), "tool_calls": len(history),
                       "tool_history": history}

@@ -144,18 +144,19 @@ class PanelRunnerTests(unittest.TestCase):
 
         bad = self.client.post("/activity/executor/start", data={
             "csrf_token": "wrong", "project_id": "cliner24",
-            "auto_recover": "1", "confirmed": "1",
+            "auto_recover": "1", "mode": "synthetic", "confirmed": "1",
         }, headers={"Origin": ORIGIN})
         self.assertEqual(bad.status_code, 403)
         self.assertFalse(self.runner.status()["live"])
 
         start = self.post("/activity/executor/start", {
-            "project_id": "cliner24", "auto_recover": "1", "confirmed": "1",
+            "project_id": "cliner24", "auto_recover": "1", "mode": "synthetic", "confirmed": "1",
         })
         self.assertEqual(start.status_code, 303)
         live = self.wait(lambda: (self.runner.status()
                                   if self.runner.status()["live"] else None))
         self.assertIn(live["status"], {"running", "blocked"})
+        self.assertEqual(live["mode"], "synthetic")
 
         message = self.post("/activity/employees/message", {
             "project_id": "cliner24", "recipient": "anna",

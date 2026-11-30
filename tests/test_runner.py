@@ -181,6 +181,25 @@ class RunnerIntegrationTests(unittest.TestCase):
                                      if self.runner.status()["status"] == "running" else None))
         self.assertTrue(running["live"])
 
+    def test_06_real_mode_without_key_is_blocked(self):
+        from src.provider_catalog import ProviderCatalog
+        catalog = ProviderCatalog(self.db)
+        catalog.update_provider("provider", name="Provider",
+                                protocol="openai_compatible",
+                                base_url="https://api.deepseek.com",
+                                daily_limit_kopecks=100000,
+                                individual_limit_kopecks=100000)
+        catalog.set_verified("model", "m1", True)
+        catalog.set_model_state("m1", active=True)
+        catalog.set_verified("provider", "provider", True)
+        catalog.set_provider_state("provider", active=True)
+        self.finance.set_paid_requests(True, 0)
+        self.runner.start("cliner24", auto_recover=True, mode="real")
+        blocked = self.wait(lambda: (self.runner.status()
+                                     if self.runner.status()["status"] == "blocked" else None))
+        self.assertEqual(blocked["mode"], "real")
+        self.assertEqual(blocked["last_error"], "api_key_absent")
+
     def test_05_restart(self):
         self.finance.set_paid_requests(True, 0)
         first = self.start_and_wait()

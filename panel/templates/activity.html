@@ -596,7 +596,7 @@
                 <tbody>
                     <tr><th>Состояние</th><td>{{ view.status }}{% if view.stale %} (нет heartbeat){% endif %}</td></tr>
                     <tr><th>Проект</th><td>{{ view.project_id }}</td></tr>
-                    <tr><th>Режим</th><td>{{ view.backend }} (без реальных API)</td></tr>
+                    <tr><th>Режим</th><td>{{ view.mode }} / backend {{ view.backend }}</td></tr>
                     <tr><th>PID</th><td>{{ view.pid or "—" }}</td></tr>
                     <tr><th>Время работы</th><td>{{ view.uptime_seconds | duration }}</td></tr>
                     <tr><th>Активные задачи</th><td>{{ view.active_tasks }}</td></tr>
@@ -608,6 +608,11 @@
             <form method="post" action="/activity/executor/start">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <label>Проект <input name="project_id" value="{{ view.project_id }}" maxlength="128" required></label>
+                <label>Режим
+                    <select name="mode">
+                        <option value="synthetic" {% if view.mode == "synthetic" %}selected{% endif %}>Синтетический</option>
+                        <option value="real" {% if view.mode == "real" %}selected{% endif %}>Реальный OpenAI-совместимый</option>
+                    </select></label>
                 <label><input type="checkbox" name="auto_recover" value="1" {% if view.auto_recover %}checked{% endif %}> Автовосстановление</label>
                 <input type="hidden" name="confirmed" value="1">
                 <button type="submit">Запустить</button>
@@ -615,6 +620,11 @@
             <form method="post" action="/activity/executor/restart">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <label>Режим
+                    <select name="mode">
+                        <option value="synthetic" {% if view.mode == "synthetic" %}selected{% endif %}>Синтетический</option>
+                        <option value="real" {% if view.mode == "real" %}selected{% endif %}>Реальный OpenAI-совместимый</option>
+                    </select></label>
                 <label><input type="checkbox" name="auto_recover" value="1" {% if view.auto_recover %}checked{% endif %}> Автовосстановление</label>
                 <input type="hidden" name="confirmed" value="1">
                 <button type="submit">Перезапустить</button>
@@ -630,7 +640,7 @@
                 <label><input type="checkbox" name="enabled" value="1" {% if view.auto_recover %}checked{% endif %}> Автоматическое восстановление</label>
                 <button type="submit">Сохранить настройку</button>
             </form>
-            <p>Исполнитель работает только в синтетическом режиме и не отправляет платные запросы.</p>
+            <p>Реальный режим использует только проверенные активные модели с ключом и тарифом. Переключение режима не включает платные запросы: paid policy и approval остаются обязательными.</p>
         </section>
         <section class="notice">
             <h2>Журнал исполнителя</h2>
@@ -679,7 +689,7 @@
             <h2>Готовность DeepSeek и Timeweb</h2>
             {% if view.readiness %}
             <table>
-                <thead><tr><th>Провайдер</th><th>Протокол</th><th>Ключ</th><th>Модели</th><th>Тариф</th><th>Запрос</th><th>Ответ</th><th>Tool calls</th><th>Streaming</th><th>Готовность</th></tr></thead>
+                <thead><tr><th>Провайдер</th><th>Протокол</th><th>Ключ</th><th>Модели</th><th>Тариф</th><th>Модель tools</th><th>Модель stream</th><th>Запрос</th><th>Ответ</th><th>Tool calls</th><th>Streaming</th><th>Готовность</th></tr></thead>
                 <tbody>
                 {% for item in view.readiness %}
                 <tr>
@@ -688,6 +698,8 @@
                     <td>{{ "есть" if item.has_api_key else "нет" }}</td>
                     <td>{{ item.models | length }}</td>
                     <td>{{ "да" if item.tariff_ready else "нет" }}</td>
+                    <td>{{ "да" if item.tools_ready else "нет" }}</td>
+                    <td>{{ "да" if item.streaming_ready else "нет" }}</td>
                     <td>{{ "ок" if item.probe.request_ok else "нет" }}</td>
                     <td>{{ "ок" if item.probe.reply_ok else "нет" }}</td>
                     <td>{{ "fixture ок, production нет" if item.tool_calls_fixture else "нет" }}</td>

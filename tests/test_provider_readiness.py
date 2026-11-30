@@ -26,7 +26,7 @@ class ProviderReadinessTests(unittest.TestCase):
                                      individual_limit_kopecks=100000)
         self.catalog.add_model(provider_id + "-chat", provider_id, "Chat", "chat-model",
                                "L3", context_window_tokens=65536,
-                               max_output_tokens=8192, capabilities=("tools",))
+                               max_output_tokens=8192, capabilities=("tools", "streaming", "reasoning"))
         self.catalog.set_tariff(provider_id + "-chat", (1, 2, 0, 0, 0), "1")
         self.catalog.set_verified("model", provider_id + "-chat", True)
         self.catalog.set_model_state(provider_id + "-chat", active=True)
@@ -56,6 +56,10 @@ class ProviderReadinessTests(unittest.TestCase):
         self.assertFalse(result["configuration_ready"])
         self.assertIn("api_key_absent", result["reasons"])
         self.assertTrue(result["tariff_ready"])
+        self.assertTrue(result["tools_ready"])
+        self.assertTrue(result["streaming_ready"])
+        self.assertTrue(result["models"][0]["tool_capable"])
+        self.assertTrue(result["models"][0]["reasoning_capable"])
         self.assertTrue(result["probe"]["request_ok"])
         self.assertTrue(result["tool_calls_fixture"])
         self.assertFalse(result["network_used"])

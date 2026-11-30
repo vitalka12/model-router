@@ -161,6 +161,12 @@ class ProviderReadinessService:
             if model["provider_id"] != provider_id:
                 continue
             item = dict(model)
+            configuration = self.catalog.model_configuration(model["model_id"])
+            capabilities = set(configuration.get("capabilities") or ())
+            item["tool_capable"] = bool(capabilities & {"tools", "tool_calls",
+                                                        "function_calling"})
+            item["stream_capable"] = bool(capabilities & {"streaming", "stream"})
+            item["reasoning_capable"] = "reasoning" in capabilities
             try:
                 item["sample_cost_kopecks"] = self.catalog.estimate(
                     model["model_id"], [1000, 500, 0, 0, 0])["max_cost_kopecks"]
@@ -211,6 +217,12 @@ class ProviderReadinessService:
             "has_api_key": self._key_present(provider_id),
             "models": models, "probe": probe, "reasons": reasons,
             "tariff_ready": any(model["tariff_ok"] for model in models),
+            "tools_ready": any(model["is_active"] and model["verified"]
+                               and model["tariff_ok"] and model["tool_capable"]
+                               for model in models),
+            "streaming_ready": any(model["is_active"] and model["verified"]
+                                   and model["stream_capable"]
+                                   for model in models),
             "configuration_ready": not reasons,
             "tool_calls_fixture": probe["tool_fixture_ok"],
             "streaming_production": probe["production_streaming"],
