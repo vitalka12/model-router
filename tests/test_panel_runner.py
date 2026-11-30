@@ -157,6 +157,14 @@ class PanelRunnerTests(unittest.TestCase):
                                   if self.runner.status()["live"] else None))
         self.assertIn(live["status"], {"running", "blocked"})
         self.assertEqual(live["mode"], "synthetic")
+        duplicate = self.post("/activity/executor/start", {
+            "project_id": "cliner24", "auto_recover": "1",
+            "mode": "synthetic", "confirmed": "1",
+        })
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertIn("<!DOCTYPE html>", duplicate.text)
+        self.assertIn("уже запущен", duplicate.text)
+        self.assertIn('href="/activity/executor"', duplicate.text)
 
         message = self.post("/activity/employees/message", {
             "project_id": "cliner24", "recipient": "anna",

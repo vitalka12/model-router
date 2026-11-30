@@ -12,7 +12,9 @@ from src.database import DatabaseManager
 from src.employee_service import EmployeeService
 from src.finance import FinanceController
 from src.provider_catalog import ProviderCatalog
-from src.runner_service import RunnerService, RunnerServiceError
+from src.runner_service import (
+    RunnerAlreadyRunning, RunnerService, RunnerServiceError, runner_interpreter,
+)
 from src.runner_state import RunnerLock, RunnerState
 from src.shutdown import EmergencyShutdown
 
@@ -126,7 +128,7 @@ class RunnerIntegrationTests(unittest.TestCase):
         self.finance.set_paid_requests(True, 0)
         status = self.start_and_wait()
         self.assertEqual(status["status"], "running")
-        with self.assertRaises(RunnerServiceError):
+        with self.assertRaises(RunnerAlreadyRunning):
             self.runner.start("cliner24")
         self.runner.stop()
         stopped = self.wait(lambda: (self.runner.status()
@@ -199,6 +201,40 @@ class RunnerIntegrationTests(unittest.TestCase):
                                      if self.runner.status()["status"] == "blocked" else None))
         self.assertEqual(blocked["mode"], "real")
         self.assertEqual(blocked["last_error"], "api_key_absent")
+
+    def test_07_windowless_interpreter(self):
+        if os.name == "nt":
+            self.assertEqual(runner_interpreter().name.lower(), "pythonw.exe")
+
+    @unittest.skipUnless(os.name == "nt", "Windows DPAPI required")
+    def test_08_real_mode_with_key_starts(self):
+        from src.provider_catalog import ProviderCatalog
+        from src.secret_store import SecretStore
+        catalog = ProviderCatalog(self.db)
+        catalog.update_provider("provider", name="Provider",
+                                protocol="openai_compatible",
+                                base_url="https://api.deepseek.com",
+                                daily_limit_kopecks=100000,
+                                individual_limit_kopecks=100000)
+        catalog.update_model("m1", name="Model", api_model_id="deepseek-chat",
+                             complexity_level="L3", context_window_tokens=65536,
+                             max_output_tokens=8192,
+                             capabilities=("tools", "streaming"))
+        catalog.set_tariff("m1", (1, 2, 0, 0, 0), "1")
+        catalog.set_verified("model", "m1", True)
+        catalog.set_model_state("m1", active=True)
+        catalog.set_verified("provider", "provider", True)
+        catalog.set_provider_state("provider", active=True)
+        SecretStore("dpapi", db=self.db, directory=self.root / "key-vault").save_secret(
+            "provider", "sk-test-runner-real-key")
+        self.finance.set_paid_requests(True, 0)
+        self.runner.start("cliner24", auto_recover=True, mode="real")
+        status = self.wait(lambda: (self.runner.status()
+                                    if self.runner.status()["live"] else None))
+        self.assertEqual(status["mode"], "real")
+        self.assertEqual(status["status"], "running", status)
+        self.assertIsNone(status["last_error"])
+        self.assertTrue(status["db_exists"])
 
     def test_05_restart(self):
         self.finance.set_paid_requests(True, 0)

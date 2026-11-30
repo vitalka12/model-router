@@ -22,6 +22,10 @@ from src.key_import import (
 )
 from src.mcp_installer import InstallerError
 from src.paid_policy import PaidPolicyConflict
+from src.runner_service import (
+    RunnerAlreadyRunning, RunnerLockHeld, RunnerRestartTimeout,
+    RunnerServiceError, RunnerSpawnFailed,
+)
 from src.shutdown import StaleShutdownState
 
 
@@ -73,7 +77,10 @@ _ERRORS = {
                                   MailboxError, GatewayError, PaidPolicyConflict,
                                   StaleShutdownState, KeyImportError,
                                   KeyStorageUnavailable, KeyAlreadyPresent,
-                                  KeyFormatError, KeyProviderMissing, KeyError,
+                                  KeyFormatError, KeyProviderMissing,
+                                  RunnerServiceError, RunnerAlreadyRunning,
+                                  RunnerLockHeld, RunnerSpawnFailed,
+                                  RunnerRestartTimeout, KeyError,
                                   TypeError, ValueError)
 }
 

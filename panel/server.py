@@ -37,6 +37,10 @@ from src.key_import import KeyImportError, describe_key_error
 from src.mcp_installer import InstallerError
 from src.owner_ipc import OwnerChannelUnavailable, OwnerClient
 from src.paid_policy import PaidPolicyConflict
+from src.runner_service import (
+    RunnerAlreadyRunning, RunnerLockHeld, RunnerRestartTimeout,
+    RunnerServiceError, RunnerSpawnFailed,
+)
 from src.shutdown import StaleShutdownState
 from urllib.parse import urlsplit
 
@@ -96,6 +100,34 @@ def panel_error(message, *, status_code=400, title="Ошибка",
             back_label=back_label),
         status_code=status_code,
     )
+
+
+def runner_error_page(error, status=None):
+    if isinstance(error, RunnerAlreadyRunning):
+        return panel_error("Исполнитель уже запущен. Остановите его или используйте «Перезапустить».",
+                           status_code=409, title="Исполнитель не запущен",
+                           back_url="/activity/executor", back_label="К исполнителю")
+    if isinstance(error, RunnerLockHeld):
+        return panel_error("Lock-файл удерживает другой процесс исполнителя. "
+                           "Проверьте процессы python/pythonw и остановите зависший.",
+                           status_code=409, title="Исполнитель не запущен",
+                           back_url="/activity/executor", back_label="К исполнителю")
+    if isinstance(error, RunnerSpawnFailed):
+        detail = (status or {}).get("last_error") or str(error)
+        if detail == "Owner command refused":
+            detail = "процесс завершился до heartbeat"
+        return panel_error("Дочерний процесс исполнителя не стартовал: "
+                           + str(detail)[:300] + ". Проверьте журнал исполнителя.",
+                           status_code=503, title="Исполнитель не запущен",
+                           back_url="/activity/executor", back_label="К исполнителю")
+    if isinstance(error, RunnerRestartTimeout):
+        return panel_error("Исполнитель не остановился за отведённое время. "
+                           "Проверьте heartbeat и lock-файл.",
+                           status_code=409, title="Перезапуск не выполнен",
+                           back_url="/activity/executor", back_label="К исполнителю")
+    return panel_error("Некорректные параметры запуска исполнителя.",
+                       status_code=400, title="Исполнитель не запущен",
+                       back_url="/activity/executor", back_label="К исполнителю")
 
 
 async def error_page_middleware(request, call_next):
@@ -2146,11 +2178,23 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     auto_recover=form.get("auto_recover", "0") in {"1", "on", "true"},
                                     mode=form["mode"])
         except FormSizeError:
-            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+            return panel_error("Превышен допустимый размер запроса.", status_code=413,
+                               back_url="/activity/executor", back_label="К исполнителю")
+        except RunnerServiceError as error:
+            try:
+                status = await run_in_threadpool(app.state.runner.status)
+            except Exception:
+                status = {}
+            return runner_error_page(error, status)
         except (CatalogValidationError, ValueError):
-            return HTMLResponse("Исполнитель уже запущен или параметры неверны.", status_code=409)
+            return panel_error("Некорректные параметры запуска исполнителя.",
+                               status_code=400, title="Исполнитель не запущен",
+                               back_url="/activity/executor", back_label="К исполнителю")
         except Exception:
-            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+            return panel_error("Контроллер исполнителя недоступен: owner-канал не ответил. "
+                               "Проверьте, что панель запущена тем же пользователем Windows.",
+                               status_code=503, title="Исполнитель не запущен",
+                               back_url="/activity/executor", back_label="К исполнителю")
         return RedirectResponse("/activity/executor?flash=started", status_code=303)
 
     @app.post("/activity/executor/stop")
@@ -2168,11 +2212,17 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 raise CatalogValidationError("Confirmation required")
             await run_in_threadpool(app.state.runner.stop)
         except FormSizeError:
-            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+            return panel_error("Превышен допустимый размер запроса.", status_code=413,
+                               back_url="/activity/executor", back_label="К исполнителю")
+        except RunnerServiceError as error:
+            return runner_error_page(error)
         except (CatalogValidationError, ValueError):
-            return HTMLResponse("Некорректные параметры.", status_code=400)
+            return panel_error("Некорректные параметры.", status_code=400,
+                               back_url="/activity/executor", back_label="К исполнителю")
         except Exception:
-            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+            return panel_error("Контроллер исполнителя недоступен: owner-канал не ответил.",
+                               status_code=503, title="Исполнитель не остановлен",
+                               back_url="/activity/executor", back_label="К исполнителю")
         return RedirectResponse("/activity/executor?flash=stopped", status_code=303)
 
     @app.post("/activity/executor/restart")
@@ -2194,11 +2244,22 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     auto_recover=form.get("auto_recover", "0") in {"1", "on", "true"},
                                     mode=form["mode"])
         except FormSizeError:
-            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+            return panel_error("Превышен допустимый размер запроса.", status_code=413,
+                               back_url="/activity/executor", back_label="К исполнителю")
+        except RunnerServiceError as error:
+            try:
+                status = await run_in_threadpool(app.state.runner.status)
+            except Exception:
+                status = {}
+            return runner_error_page(error, status)
         except (CatalogValidationError, ValueError):
-            return HTMLResponse("Перезапуск не завершён: исполнитель не остановился.", status_code=409)
+            return panel_error("Перезапуск не завершён: исполнитель не остановился.",
+                               status_code=409, title="Перезапуск не выполнен",
+                               back_url="/activity/executor", back_label="К исполнителю")
         except Exception:
-            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+            return panel_error("Контроллер исполнителя недоступен: owner-канал не ответил.",
+                               status_code=503, title="Перезапуск не выполнен",
+                               back_url="/activity/executor", back_label="К исполнителю")
         return RedirectResponse("/activity/executor?flash=restarted", status_code=303)
 
     @app.post("/activity/executor/auto")
@@ -2217,11 +2278,17 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             await run_in_threadpool(app.state.runner.set_auto_recover,
                                     form.get("enabled", "0") in {"1", "on", "true"})
         except FormSizeError:
-            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+            return panel_error("Превышен допустимый размер запроса.", status_code=413,
+                               back_url="/activity/executor", back_label="К исполнителю")
+        except RunnerServiceError as error:
+            return runner_error_page(error)
         except (CatalogValidationError, ValueError):
-            return HTMLResponse("Некорректные параметры.", status_code=400)
+            return panel_error("Некорректные параметры.", status_code=400,
+                               back_url="/activity/executor", back_label="К исполнителю")
         except Exception:
-            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+            return panel_error("Контроллер исполнителя недоступен: owner-канал не ответил.",
+                               status_code=503, title="Настройка не сохранена",
+                               back_url="/activity/executor", back_label="К исполнителю")
         return RedirectResponse("/activity/executor?flash=auto", status_code=303)
 
     @app.post("/logout")

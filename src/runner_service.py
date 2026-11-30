@@ -18,12 +18,42 @@ FRESH_SECONDS = 15
 _PROCESSES = []
 
 
+def runner_interpreter():
+    """Use pythonw.exe on Windows so the daemon never gets a console window."""
+    interpreter = Path(sys.executable)
+    if os.name == "nt":
+        windowless = interpreter.with_name("pythonw.exe")
+        if windowless.is_file():
+            return windowless
+    return interpreter
+
+
 def _prune_processes():
     _PROCESSES[:] = [process for process in _PROCESSES
                      if process.poll() is None]
 
 
 class RunnerServiceError(ValueError):
+    pass
+
+
+class RunnerAlreadyRunning(RunnerServiceError):
+    pass
+
+
+class RunnerLockHeld(RunnerServiceError):
+    pass
+
+
+class RunnerSpawnFailed(RunnerServiceError):
+    pass
+
+
+class RunnerRestartTimeout(RunnerServiceError):
+    pass
+
+
+class RunnerModeInvalid(RunnerServiceError):
     pass
 
 
@@ -98,27 +128,33 @@ class RunnerService:
             "auto_recover": bool(control["auto_recover"]),
             "desired": control["desired"],
             "log_tail": self._log_tail(),
+            "runner_dir": str(self.runner_dir),
+            "runtime_dir": str(self.runtime_dir),
+            "db_path": self.db_path,
+            "db_exists": Path(self.db_path).is_file(),
+            "runner_state_exists": self.state.path.is_file(),
+            "lock_present": self.state.lock_path.is_file(),
         }
 
     def start(self, project_id="cliner24", *, auto_recover=None, mode="synthetic"):
         project_id = self._project(project_id)
         if mode not in {"synthetic", "real"}:
-            raise RunnerServiceError("invalid executor mode")
+            raise RunnerModeInvalid("invalid executor mode")
         if auto_recover is not None and type(auto_recover) is not bool:
             raise RunnerServiceError("invalid auto recovery flag")
         data = self.state.read()
         status = data["status"]
         if status["status"] in {"running", "blocked", "stopping", "starting"} and self._fresh(status):
-            raise RunnerServiceError("executor already running")
+            raise RunnerAlreadyRunning("executor already running")
         probe = RunnerLock(self.state.lock_path)
         if not probe.acquire():
-            raise RunnerServiceError("executor lock is still held")
+            raise RunnerLockHeld("executor lock is still held")
         probe.release()
         self.state.request_run(project_id, auto_recover, mode=mode)
         self.state.mark_starting(project_id)
         self.runner_dir.mkdir(parents=True, exist_ok=True)
         command = [
-            sys.executable, "-m", "src.agent_runner",
+            str(runner_interpreter()), "-m", "src.agent_runner",
             "--db-path", self.db_path,
             "--runtime-dir", str(self.runtime_dir),
             "--runner-dir", str(self.runner_dir),
@@ -127,7 +163,7 @@ class RunnerService:
         ]
         flags = 0
         if os.name == "nt":
-            flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            flags = 0x00000008 | 0x08000000  # DETACHED_PROCESS | CREATE_NO_WINDOW
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(PROJECT_ROOT) + os.pathsep + environment.get("PYTHONPATH", "")
         stdout = open(self.log_path, "ab")
@@ -140,10 +176,20 @@ class RunnerService:
             _PROCESSES.append(process)
         except Exception as error:
             self.state.mark_error(type(error).__name__)
-            raise RunnerServiceError("executor process could not be started") from error
+            raise RunnerSpawnFailed("executor process could not be started") from error
         finally:
             stdout.close()
-        return self.status()
+        try:
+            exit_code = process.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            exit_code = None
+        if exit_code is not None and exit_code != 0:
+            self.state.mark_error(f"executor exited with code {exit_code}")
+            raise RunnerSpawnFailed(f"executor exited with code {exit_code}")
+        result = self.status()
+        if result["status"] == "error":
+            raise RunnerSpawnFailed(result.get("last_error") or "executor failed to start")
+        return result
 
     def stop(self):
         self.state.request_stop()
@@ -159,7 +205,7 @@ class RunnerService:
                 break
             time.sleep(0.1)
         else:
-            raise RunnerServiceError("executor did not stop in time")
+            raise RunnerRestartTimeout("executor did not stop in time")
         return self.start(project_id, auto_recover=auto_recover, mode=mode)
 
     def set_auto_recover(self, enabled):

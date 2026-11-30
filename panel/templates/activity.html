@@ -603,6 +603,10 @@
                     <tr><th>В очереди</th><td>{{ view.queued_tasks }}</td></tr>
                     <tr><th>Последняя ошибка</th><td>{{ view.last_error or "—" }}</td></tr>
                     <tr><th>Heartbeat, с назад</th><td>{{ view.heartbeat_age if view.heartbeat_age is not none else "—" }}</td></tr>
+                    <tr><th>Lock-файл</th><td>{{ "есть" if view.lock_present else "нет" }}</td></tr>
+                    <tr><th>SQLite</th><td>{{ view.db_path }} — {{ "найдена" if view.db_exists else "не найдена" }}</td></tr>
+                    <tr><th>Runtime dir</th><td>{{ view.runtime_dir }}</td></tr>
+                    <tr><th>Runner dir</th><td>{{ view.runner_dir }}</td></tr>
                 </tbody>
             </table>
             <form method="post" action="/activity/executor/start">
