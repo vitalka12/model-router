@@ -719,7 +719,8 @@ class FinanceController:
             budget, now = self._budget_snapshot(conn)
             revision = conn.execute("SELECT revision FROM catalog_revision WHERE id=1").fetchone()[0]
             if (EmergencyShutdown.is_stopped_in(conn) or budget["financial_lock_active"]
-                    or budget["clock_rollback_detected"] or revision != row["catalog_revision"]
+                    or budget["clock_rollback_detected"] or not PaidPolicy.is_enabled_in(conn)
+                    or revision != row["catalog_revision"]
                     or conn.execute("SELECT 1 FROM provider_cooldowns WHERE provider_id=? AND until_utc>?",
                                     (row["provider_id"], now.isoformat())).fetchone()
                     or budget["financial_date_msk"] != row["financial_date_msk"]

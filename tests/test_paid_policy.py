@@ -107,6 +107,46 @@ class PaidPolicyTests(unittest.TestCase):
         self.assertEqual(result["reason"], "emergency_stop")
         self.assertTrue(result["paid_requests_allowed"])
 
+    def test_08_disable_after_reservation_blocks_dispatch_without_release(self):
+        self.finance.set_paid_requests(True, 0)
+        catalog = ProviderCatalog(self.db)
+        catalog.add_provider("provider", "Provider", "builtin")
+        catalog.set_verified("provider", "provider", True)
+        catalog.set_provider_state("provider", active=True)
+        catalog.add_model("model", "provider", "Model", "api", "L1")
+        catalog.set_verified("model", "model", True)
+        catalog.set_model_state("model", active=True)
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO tasks(task_id,user_query_hash,financial_date_msk) VALUES ('t','fixture',?)",
+                (self.db._moscow_date_from_utc(self.db._now_utc()),),
+            )
+            conn.execute(
+                "INSERT INTO task_attempts(attempt_id,task_id,model_id,provider_id) "
+                "VALUES ('a','t','model','provider')"
+            )
+        gateway = ApprovalGateway(self.db, self.finance)
+        approval = gateway.create(
+            task_id="t", attempt_id="a", provider_id="provider", model_id="model",
+            request_bytes=b"dispatch", max_cost_kopecks=100,
+        )
+        self.assertEqual(gateway.submit(approval), "pending")
+        self.assertEqual(gateway.decide(approval, "approved"), "approved")
+        reserved = gateway.reserve_simulation(
+            approval, task_id="t", attempt_id="a", provider_id="provider",
+            model_id="model", request_bytes=b"dispatch", amount_kopecks=100,
+        )
+        self.assertTrue(reserved["reserved"])
+        request_id = reserved["request_id"]
+        self.finance.set_paid_requests(False, self.finance.paid_requests_state()["revision"])
+        self.assertFalse(self.finance._claim_simulation(request_id, b"dispatch"))
+        with self.db.transaction() as conn:
+            state = conn.execute(
+                "SELECT status FROM reservations WHERE reservation_id=?",
+                (reserved["reservation_id"],),
+            ).fetchone()[0]
+        self.assertEqual(state, "reserved")
+
 
 if __name__ == "__main__":
     unittest.main()
