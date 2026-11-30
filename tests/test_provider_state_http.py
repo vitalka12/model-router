@@ -229,6 +229,7 @@ class TestProviderStateHTTP(unittest.TestCase):
                 (PROVIDER_ID,),
             )
         finance = FinanceController(self.db, 110000)
+        finance.set_paid_requests(True, 0)
         gateway = ApprovalGateway(self.db, finance)
         approval_id = gateway.create(
             task_id="approval-task", attempt_id="approval-attempt", provider_id=PROVIDER_ID,

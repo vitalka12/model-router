@@ -241,5 +241,30 @@ class TestPanelAuth(unittest.TestCase):
         self.assertIsNotNone(self.auth.get_session(token))
 
 
+    def test_19_paid_toggle_is_durable_and_owner_only(self):
+        self.login()
+        token = self.csrf("/activity/settings")
+        response = self.client.post(
+            "/activity/settings/paid",
+            data={"csrf_token": token, "enabled": "1",
+                  "expected_revision": "0", "confirmed": "1"},
+            headers={"Origin": ORIGIN}, follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        state = OwnerService(self.db_path).finance.paid_requests_state()
+        self.assertTrue(state["enabled"])
+        self.assertTrue(self.client.get("/health").json()["paid_requests_allowed"])
+
+        token = self.csrf("/activity/settings")
+        response = self.client.post(
+            "/activity/settings/paid",
+            data={"csrf_token": token, "enabled": "0",
+                  "expected_revision": str(state["revision"]), "confirmed": "1"},
+            headers={"Origin": ORIGIN}, follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertFalse(OwnerService(self.db_path).finance.paid_requests_state()["enabled"])
+        self.assertFalse(self.client.get("/health").json()["paid_requests_allowed"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ from panel.catalog_management import (
 )
 from src.agent_mailbox import MailboxError
 from src.mcp_installer import InstallerError
+from src.paid_policy import PaidPolicyConflict
 from src.shutdown import StaleShutdownState
 
 
@@ -30,7 +31,7 @@ _READ = {
     },
     "approvals": {"get_approval_status"},
     "shutdown": {"state"},
-    "finance": {"get_budget", "operation_status"},
+    "finance": {"get_budget", "operation_status", "paid_requests_state", "settings_view"},
     "keys": {"provider_key_status"},
     "queue": {"status"},
     "transfer": {"prepare"},
@@ -44,7 +45,7 @@ _WRITE = {
     },
     "approvals": {"decide"},
     "shutdown": {"trigger", "resume"},
-    "finance": {"set_daily_limit"},
+    "finance": {"set_daily_limit", "set_paid_requests"},
     "queue": {"recover", "cancel", "set_priority"},
     "installer": {"apply", "remove"},
     "mailbox": {"assign", "cancel"},
@@ -52,7 +53,8 @@ _WRITE = {
 _ERRORS = {
     cls.__name__: cls for cls in (CatalogValidationError, CatalogNotFoundError, CatalogKeyBindingError,
                                   CatalogStaleError, CatalogConflictError, InstallerError,
-                                  MailboxError, StaleShutdownState, KeyError, TypeError, ValueError)
+                                  MailboxError, PaidPolicyConflict,
+                                  StaleShutdownState, KeyError, TypeError, ValueError)
 }
 
 
@@ -185,6 +187,15 @@ class OwnerService:
 
     def get_budget(self):
         return self.finance.get_budget()
+
+    def paid_requests_state(self):
+        return self.finance.paid_requests_state()
+
+    def settings_view(self):
+        return {"budget": self.get_budget(), "paid": self.paid_requests_state()}
+
+    def set_paid_requests(self, enabled, expected_revision):
+        return self.finance.set_paid_requests(enabled, expected_revision)
 
     def operation_status(self, operation_id):
         from src.finance import validate_identifier

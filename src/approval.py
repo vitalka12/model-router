@@ -11,6 +11,7 @@ from hmac import compare_digest
 from uuid import uuid4
 
 from src.finance import validate_identifier, validate_money
+from src.paid_policy import PaidPolicy
 from src.tariff import calculate_metered_cost
 from src.shutdown import EmergencyShutdown
 
@@ -99,7 +100,8 @@ class ApprovalGateway:
             budget, now = self.finance._budget_snapshot(conn)
             day = budget["financial_date_msk"]
             if (EmergencyShutdown.is_stopped_in(conn) or budget["clock_rollback_detected"]
-                    or budget["financial_lock_active"] or max_cost_kopecks > self._available(budget)):
+                    or budget["financial_lock_active"] or not PaidPolicy.is_enabled_in(conn)
+                    or max_cost_kopecks > self._available(budget)):
                 raise ApprovalConflict("Approval unavailable")
             revision = conn.execute("SELECT revision FROM catalog_revision WHERE id=1").fetchone()[0]
             binding = dict(attempt_id=attempt_id, task_id=task_id, model_id=model_id,
@@ -184,7 +186,7 @@ class ApprovalGateway:
                 return "unchanged"
             if decision == "approved" and (
                 EmergencyShutdown.is_stopped_in(conn) or budget["financial_lock_active"]
-                or budget["clock_rollback_detected"]
+                or budget["clock_rollback_detected"] or not PaidPolicy.is_enabled_in(conn)
                 or row["max_cost_kopecks"] > self._available(budget)
             ):
                 return "blocked"
@@ -232,6 +234,8 @@ class ApprovalGateway:
             state = self._state(conn, row, now, day, persist=True)
             if state != "approved":
                 return {"reserved": False, "reason": state}
+            if not PaidPolicy.is_enabled_in(conn):
+                return {"reserved": False, "reason": "paid_requests_disabled"}
             if (task_id, attempt_id, provider_id, model_id, amount_kopecks) != (
                 row["task_id"], row["attempt_id"], row["provider_id"], row["model_id"], row["max_cost_kopecks"]
             ) or not compare_digest(digest, row["request_content_hash"]):

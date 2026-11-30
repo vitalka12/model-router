@@ -59,6 +59,7 @@ class ControllerExecutorIntegrationTests(
         self.finance = FinanceController(
             self.db, 110000
         )
+        self.finance.set_paid_requests(True, 0)
 
         self.gateway = ApprovalGateway(
             self.db,

@@ -34,6 +34,7 @@ from panel.catalog_forms import (
 from src.agent_mailbox import MailboxError
 from src.mcp_installer import InstallerError
 from src.owner_ipc import OwnerChannelUnavailable, OwnerClient
+from src.paid_policy import PaidPolicyConflict
 from src.shutdown import StaleShutdownState
 from urllib.parse import urlsplit
 
@@ -222,7 +223,9 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         flash = ""
         try:
             if section == "settings":
-                view["budget"] = await run_in_threadpool(finance.get_budget)
+                settings_view = await run_in_threadpool(finance.settings_view)
+                view["budget"] = settings_view["budget"]
+                view["paid"] = settings_view["paid"]
                 view["summary"] = [
                     ("Адрес", f"{HOST}:{PORT}"),
                     ("Суточный лимит", format_money(view["budget"]["limit_kopecks"])),
@@ -230,7 +233,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                     ("Срок разрешения, с", config.ttl_seconds),
                     ("Единица ставки", "Копейки за 1000 токенов"),
                     ("Согласование платных запросов", "Обязательно"),
-                    ("Реальное платное исполнение", "Заблокировано"),
+                    ("Платные запросы",
+                     "Разрешены" if view["paid"]["enabled"] else "Запрещены"),
                 ]
             elif section == "security":
                 stopped, state_revision = await run_in_threadpool(shutdown.state)
@@ -1168,6 +1172,36 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             return provider_state_error("Некорректный лимит.", 400)
         return RedirectResponse("/activity/settings", status_code=303)
 
+    @app.post("/activity/settings/paid")
+    async def update_paid_policy(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token", "enabled", "expected_revision", "confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1" or form["enabled"] not in {"0", "1"}:
+                raise CatalogValidationError("Confirmation required")
+            revision = parse_integer(form["expected_revision"], 0, MAX_SQLITE_INTEGER)
+            await run_in_threadpool(
+                finance.set_paid_requests,
+                form["enabled"] == "1", revision,
+            )
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogConflictError, PaidPolicyConflict):
+            return provider_state_error(
+                "Политика изменилась или платные запросы сейчас недоступны.", 409
+            )
+        except (CatalogValidationError, ValueError):
+            return provider_state_error("Некорректные параметры политики.", 400)
+        except Exception:
+            return provider_state_error("Финансовый контроллер недоступен.", 503)
+        return RedirectResponse("/activity/settings", status_code=303)
+
     @app.post("/activity/security/stop")
     async def emergency_stop_submit(request: Request):
         token = request.cookies.get(COOKIE_NAME)
@@ -1438,11 +1472,16 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
 
     @app.get("/health")
     async def health():
+        try:
+            paid = await run_in_threadpool(finance.paid_requests_state)
+            paid_allowed = bool(paid["enabled"])
+        except Exception:
+            paid_allowed = False
         return {
             "panel_status": "running",
             "authentication_enabled": owner.configured(),
             "management_enabled": False,
-            "paid_requests_allowed": False,
+            "paid_requests_allowed": paid_allowed,
         }
 
     return app

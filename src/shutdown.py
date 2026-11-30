@@ -42,6 +42,13 @@ class EmergencyShutdown:
             ):
                 raise StaleShutdownState("Emergency state changed")
             if not stopped:
+                from src.paid_policy import invalidate_unused_approvals
+                now = self.db._now_utc()
+                invalidate_unused_approvals(
+                    connection, now=now,
+                    day=self.db._moscow_date_from_utc(now),
+                    action="approval_invalidated_emergency_stop",
+                )
                 ProviderCatalog(self.db)._audit(
                     connection, "router_emergency_stop", "router", "local"
                 )

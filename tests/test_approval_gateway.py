@@ -20,6 +20,7 @@ class ApprovalGatewayTests(unittest.TestCase):
         self.db = DatabaseManager(str(Path(temporary.name) / "test.sqlite"))
         self.db.initialize(110000)
         self.finance = FinanceController(self.db, 110000)
+        self.finance.set_paid_requests(True, 0)
         self.gateway = ApprovalGateway(self.db, self.finance, ttl_seconds=30)
         self.catalog = ProviderCatalog(self.db)
         self.catalog.add_provider("provider", "Provider", "builtin")
@@ -412,7 +413,7 @@ class ApprovalGatewayTests(unittest.TestCase):
         reopened = EmergencyShutdown(DatabaseManager(self.db.db_path))
         self.assertFalse(reopened.is_stopped())
         self.assertTrue(self.finance.get_budget()["financial_lock_active"])
-        self.assertEqual(self.gateway.reserve_simulation(approval, **payload)["reason"], "invalidated")
+        self.assertEqual(self.gateway.reserve_simulation(approval, **payload)["reason"], "rejected")
         reopened.trigger()
         with self.assertRaises(StaleShutdownState):
             stop.resume(revision)

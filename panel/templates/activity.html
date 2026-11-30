@@ -41,6 +41,25 @@
             </form>
         </section>
         {% endif %}
+        {% if current == "settings" and view.paid %}
+        <section class="notice">
+            <h2>Платные запросы</h2>
+            <p>Состояние: <strong>{{ "разрешены" if view.paid.enabled else "запрещены" }}</strong>.
+               Доступно: {{ view.paid.available_kopecks }} копеек.
+               {% if view.paid.emergency_stop %}Аварийная остановка активна.{% endif %}
+               {% if view.paid.financial_lock_active %}Финансовая блокировка активна.{% endif %}</p>
+            <form method="post" action="/activity/settings/paid">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_revision" value="{{ view.paid.revision }}">
+                <input type="hidden" name="enabled" value="{{ '0' if view.paid.enabled else '1' }}">
+                <label><input type="checkbox" name="confirmed" value="1" required>
+                    Подтверждаю {{ "запрет" if view.paid.enabled else "разрешение" }} платных запросов
+                </label>
+                <button type="submit">{{ "Запретить платные запросы" if view.paid.enabled else "Разрешить платные запросы" }}</button>
+            </form>
+            <p>Отключение запрещает новые резервы и аннулирует неиспользованные разрешения. Уже отправленные провайдеру запросы могут быть оплачены.</p>
+        </section>
+        {% endif %}
         {% if current == "security" %}
         <section class="notice">
             <h2>Аварийное отключение маршрутизации</h2>

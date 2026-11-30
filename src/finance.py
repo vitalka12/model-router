@@ -19,6 +19,7 @@ from uuid import uuid4
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Optional
 
+from src.paid_policy import PaidPolicy, invalidate_unused_approvals
 from src.recovery import enforce_integrity
 from src.database import DatabaseManager, DatabaseError, TimeSource, validate_money
 
@@ -313,12 +314,99 @@ class FinanceController:
                 return reason
         return None
 
-    def check_budget(self, amount_kopecks: int) -> Dict[str, Any]:
-        """Fail-closed: real paid requests are disabled in this build."""
+    def paid_requests_state(self) -> Dict[str, Any]:
+        with closing(self._db.connect()) as conn:
+            conn.execute("BEGIN")
+            budget, _now = self._budget_snapshot(conn)
+            enabled, revision = PaidPolicy.state_in(conn)
+            from src.shutdown import EmergencyShutdown
+            return {
+                "enabled": enabled,
+                "revision": revision,
+                "emergency_stop": EmergencyShutdown.is_stopped_in(conn),
+                "financial_lock_active": budget["financial_lock_active"],
+                "clock_rollback_detected": budget["clock_rollback_detected"],
+                "available_kopecks": budget["available_kopecks"],
+            }
+
+    def set_paid_requests(self, enabled, expected_revision=None):
+        """Owner-only durable switch. Disabling invalidates unused approvals."""
+        if type(enabled) is not bool:
+            raise ValueError("Invalid paid policy state")
+        if expected_revision is not None and (
+            type(expected_revision) is not int or expected_revision < 0
+        ):
+            raise ValueError("Invalid policy revision")
+        from uuid import uuid4
+        from src.paid_policy import PaidPolicyConflict, ENABLE_ACTION, DISABLE_ACTION
+        from src.shutdown import EmergencyShutdown
+
+        with self._db.transaction() as conn:
+            budget, now = self._budget_snapshot(conn)
+            current, revision = PaidPolicy.state_in(conn)
+            if expected_revision is not None and revision != expected_revision:
+                raise PaidPolicyConflict("Paid policy changed")
+            if enabled == current:
+                return {"enabled": current, "revision": revision, "changed": False}
+
+            day = budget["financial_date_msk"]
+            stamp = now.isoformat()
+            if enabled:
+                if (EmergencyShutdown.is_stopped_in(conn)
+                        or budget["financial_lock_active"]
+                        or budget["clock_rollback_detected"]
+                        or budget["available_kopecks"] <= 0):
+                    raise PaidPolicyConflict("Paid policy cannot be enabled")
+                action = ENABLE_ACTION
+            else:
+                action = DISABLE_ACTION
+                invalidated = invalidate_unused_approvals(
+                    conn, now=now, day=day, action="approval_invalidated_paid_off",
+                )
+            conn.execute(
+                """INSERT INTO audit_events
+                   (event_id, actor, action, entity_type, entity_id, result,
+                    financial_date_msk, created_at_utc)
+                   VALUES (?, 'owner', ?, 'router', 'local', 'success', ?, ?)""",
+                (uuid4().hex, action, day, stamp),
+            )
+            new_enabled, new_revision = PaidPolicy.state_in(conn)
         return {
-            "allowed": False,
-            "reason": "paid_requests_disabled",
+            "enabled": new_enabled,
+            "revision": new_revision,
+            "changed": True,
+            "invalidated_approvals": 0 if enabled else invalidated,
         }
+
+    def check_budget(self, amount_kopecks: int) -> Dict[str, Any]:
+        """Offline paid-request decision. Never executes a provider request."""
+        validate_money(amount_kopecks)
+        with closing(self._db.connect()) as conn:
+            conn.execute("BEGIN")
+            budget, _now = self._budget_snapshot(conn)
+            enabled, revision = PaidPolicy.state_in(conn)
+            from src.shutdown import EmergencyShutdown
+            if EmergencyShutdown.is_stopped_in(conn):
+                reason = "emergency_stop"
+            elif budget["financial_lock_active"]:
+                reason = "financial_lock"
+            elif budget["clock_rollback_detected"]:
+                reason = "clock_rollback"
+            elif not enabled:
+                reason = "paid_requests_disabled"
+            elif amount_kopecks > budget["available_kopecks"]:
+                reason = "insufficient_budget"
+            else:
+                reason = None
+            return {
+                "allowed": reason is None,
+                "reason": reason,
+                "max_cost_kopecks": amount_kopecks,
+                "requires_approval": True,
+                "paid_requests_allowed": enabled,
+                "policy_revision": revision,
+                "available_kopecks": budget["available_kopecks"],
+            }
 
     def reserve(self, amount_kopecks: int, *, task_id: str,
                 operation_id: str) -> Dict[str, Any]:

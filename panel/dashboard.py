@@ -291,6 +291,12 @@ class DashboardService:
 
             result["budget"] = budget
             result["budget_available"] = True
+            try:
+                result["paid_requests_allowed"] = bool(
+                    self.finance.paid_requests_state()["enabled"]
+                )
+            except Exception:
+                pass
 
             limit = budget["limit_kopecks"]
 
