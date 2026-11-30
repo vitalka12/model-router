@@ -81,6 +81,17 @@ class AgentExecutor:
                     if state == "settled":
                         return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                    error="result_recovery_required")
+                    if state in {"dispatched", "reserved"}:
+                        # A previous attempt was interrupted. Never send the paid
+                        # request again: reconcile and finish without re-dispatch.
+                        try:
+                            self.financial.recover(project_id, job["job_id"])
+                        except Exception:
+                            pass
+                        return self.runtime.finish(
+                            project_id, job["job_id"], actor=agent_id,
+                            error=("financial_uncertain_previous_attempt"
+                                   if state == "dispatched" else "reservation_recovered"))
                     if context is None:
                         row = self.financial._row(project_id, job["job_id"])
                         context = {"task_id": row["task_id"], "attempt_id": row["attempt_id"],
@@ -91,7 +102,7 @@ class AgentExecutor:
                         project_id, job["job_id"], **context,
                     )
                 except ApprovalPending:
-                    self.runtime.requeue(project_id, job["job_id"])
+                    self.runtime.wait_for_approval(project_id, job["job_id"])
                     return None
                 if not self.financial.dispatch(project_id, job["job_id"], context["request_bytes"]):
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,

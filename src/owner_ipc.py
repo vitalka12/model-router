@@ -40,6 +40,7 @@ _READ = {
     "mailbox": {"status"},
     "projects": {"status", "budget", "check"},
     "employees": {"status", "memory_list", "chat"},
+    "runner": {"status"},
     "timeweb": {"status"},
 }
 _WRITE = {
@@ -57,7 +58,9 @@ _WRITE = {
     "projects": {"create", "rotate", "revoke", "set_active"},
     "employees": {"create", "update", "set_active", "cancel_job", "set_parallel",
                     "memory_save", "memory_update", "memory_delete",
-                    "send_owner_message", "create_task_from_message", "dispatch_inbox"},
+                    "send_owner_message", "create_task_from_message", "dispatch_inbox",
+                    "delegate"},
+    "runner": {"start", "stop", "restart", "set_auto_recover"},
     "timeweb": {"check", "import_models", "set_tariff", "select"},
 }
 _ERRORS = {
@@ -157,6 +160,7 @@ class OwnerService:
         from src.mcp_installer import McpInstaller
         from src.project_service import ProjectService
         from src.employee_service import EmployeeService
+        from src.runner_service import RunnerService
         from src.queue_service import QueueService
         from src.shutdown import EmergencyShutdown
         from src.timeweb_gateway import TimewebService
@@ -203,6 +207,13 @@ class OwnerService:
             "employees": EmployeeService(
                 os.environ.get("MODEL_ROUTER_RUNTIME_DIR")
                 or Path(db_path).parent / "agents-runtime"
+            ),
+            "runner": RunnerService(
+                db_path,
+                os.environ.get("MODEL_ROUTER_RUNTIME_DIR")
+                or Path(db_path).parent / "agents-runtime",
+                os.environ.get("MODEL_ROUTER_RUNNER_DIR")
+                or Path(db_path).parent / "agents-runner",
             ),
             "timeweb": TimewebService(db_path),
         }

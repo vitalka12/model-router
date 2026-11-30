@@ -59,8 +59,9 @@ class ExecutorFinanceTests(unittest.TestCase):
             cost_estimator=lambda *_: 100,
         )
         self.assertIsNone(executor.run_once("cliner24", "anna"))
-        self.assertEqual(self.runtime.get_job("cliner24", self.job["job_id"])["state"], "queued")
+        self.assertEqual(self.runtime.get_job("cliner24", self.job["job_id"])["state"], "waiting")
         self.assertEqual(self.gateway.decide(self.approval, "approved"), "approved")
+        self.runtime.resume_waiting("cliner24", self.job["job_id"])
         done = executor.run_once("cliner24", "anna")
         self.assertEqual(done["state"], "done")
         self.assertEqual(done["cost_kopecks"], 10)
@@ -79,8 +80,30 @@ class ExecutorFinanceTests(unittest.TestCase):
         )
         self.assertIsNone(executor.run_once("cliner24", "anna"))
         self.gateway.decide(self.approval, "approved")
+        self.runtime.resume_waiting("cliner24", self.job["job_id"])
+        done = executor.run_once("cliner24", "anna")
         done = executor.run_once("cliner24", "anna")
         self.assertEqual(done["state"], "failed")
+        self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "uncertain")
+
+    def test_interrupted_dispatch_is_never_resent(self):
+        context = self.provisioner("cliner24", self.job,
+                                   self.runtime.get_agent("cliner24", "anna"), "m1")
+        self.gateway.decide(context["approval_id"], "approved")
+        row = self.bridge.prepare("cliner24", self.job["job_id"], **context)
+        self.assertEqual(row["state"], "reserved")
+        self.assertTrue(self.bridge.dispatch("cliner24", self.job["job_id"],
+                                             context["request_bytes"]))
+        calls = []
+        executor = AgentExecutor(
+            self.runtime, lambda *_, **kw: calls.append(kw) or {"text": "duplicate"},
+            financial=self.bridge, provisioner=self.provisioner,
+        )
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["error"], "financial_uncertain_previous_attempt")
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["state"], "failed")
+        self.assertEqual(calls, [])
         self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "uncertain")
 
     def test_actual_cost_over_estimate_is_financial_incident(self):
@@ -91,6 +114,8 @@ class ExecutorFinanceTests(unittest.TestCase):
         )
         self.assertIsNone(executor.run_once("cliner24", "anna"))
         self.gateway.decide(self.approval, "approved")
+        self.runtime.resume_waiting("cliner24", self.job["job_id"])
+        done = executor.run_once("cliner24", "anna")
         done = executor.run_once("cliner24", "anna")
         self.assertEqual(done["state"], "failed")
         self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "uncertain")

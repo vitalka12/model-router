@@ -75,6 +75,7 @@ class TimewebGatewayTests(unittest.TestCase):
         self.assertIn("comparison", view)
         self.assertTrue(any(row["provider_id"] == "timeweb" for row in view["providers"]))
         self.assertFalse(service.status()["providers"][0]["has_api_key"])
+        self.assertTrue(any(row["provider_id"] == "timeweb" for row in view["readiness"]))
 
 
 if __name__ == "__main__":

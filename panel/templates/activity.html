@@ -349,7 +349,7 @@
                     <td>{{ job.attempts }}/{{ job.max_attempts }}</td>
                     <td>{{ job.result or job.error or "—" }}</td>
                     <td>
-                        {% if job.state in ("queued", "running") %}
+                        {% if job.state in ("queued", "running", "waiting") %}
                         <form method="post" action="/activity/employees/cancel">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="hidden" name="project_id" value="{{ view.project_id }}">
@@ -380,6 +380,16 @@
                 <input type="hidden" name="project_id" value="{{ view.project_id }}">
                 <input type="hidden" name="confirmed" value="1">
                 <button type="submit">Создать задачи из входящих сообщений</button>
+            </form>
+            <form method="post" action="/activity/employees/delegate">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <label>От <input name="from_agent" value="anna" maxlength="128" required></label>
+                <label>Кому <input name="to_agent" maxlength="128" required></label>
+                <label>Цель <input name="goal" maxlength="8192" required></label>
+                <label>Родительская задача <input name="parent_job" maxlength="128"></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю</label>
+                <button type="submit">Делегировать</button>
             </form>
         </section>
         <section class="notice">
@@ -579,6 +589,54 @@
             {% endfor %}
         </section>
         {% endif %}
+        {% if current == "executor" %}
+        <section class="notice">
+            <h2>Фоновый исполнитель</h2>
+            <table>
+                <tbody>
+                    <tr><th>Состояние</th><td>{{ view.status }}{% if view.stale %} (нет heartbeat){% endif %}</td></tr>
+                    <tr><th>Проект</th><td>{{ view.project_id }}</td></tr>
+                    <tr><th>Режим</th><td>{{ view.backend }} (без реальных API)</td></tr>
+                    <tr><th>PID</th><td>{{ view.pid or "—" }}</td></tr>
+                    <tr><th>Время работы</th><td>{{ view.uptime_seconds | duration }}</td></tr>
+                    <tr><th>Активные задачи</th><td>{{ view.active_tasks }}</td></tr>
+                    <tr><th>В очереди</th><td>{{ view.queued_tasks }}</td></tr>
+                    <tr><th>Последняя ошибка</th><td>{{ view.last_error or "—" }}</td></tr>
+                    <tr><th>Heartbeat, с назад</th><td>{{ view.heartbeat_age if view.heartbeat_age is not none else "—" }}</td></tr>
+                </tbody>
+            </table>
+            <form method="post" action="/activity/executor/start">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label>Проект <input name="project_id" value="{{ view.project_id }}" maxlength="128" required></label>
+                <label><input type="checkbox" name="auto_recover" value="1" {% if view.auto_recover %}checked{% endif %}> Автовосстановление</label>
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Запустить</button>
+            </form>
+            <form method="post" action="/activity/executor/restart">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <label><input type="checkbox" name="auto_recover" value="1" {% if view.auto_recover %}checked{% endif %}> Автовосстановление</label>
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Перезапустить</button>
+            </form>
+            <form method="post" action="/activity/executor/stop">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="confirmed" value="1">
+                <button type="submit">Остановить</button>
+            </form>
+            <form method="post" action="/activity/executor/auto">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="confirmed" value="1">
+                <label><input type="checkbox" name="enabled" value="1" {% if view.auto_recover %}checked{% endif %}> Автоматическое восстановление</label>
+                <button type="submit">Сохранить настройку</button>
+            </form>
+            <p>Исполнитель работает только в синтетическом режиме и не отправляет платные запросы.</p>
+        </section>
+        <section class="notice">
+            <h2>Журнал исполнителя</h2>
+            <pre>{{ view.log_tail or "Журнал пуст." }}</pre>
+        </section>
+        {% endif %}
         {% if current == "timeweb" %}
         <section class="notice">
             <h2>Timeweb AI Gateway · синтетический режим</h2>
@@ -616,6 +674,31 @@
                 <input type="hidden" name="confirmed" value="1">
                 <button type="submit">Получить каталог моделей</button>
             </form>
+        </section>
+        <section class="notice table-scroll">
+            <h2>Готовность DeepSeek и Timeweb</h2>
+            {% if view.readiness %}
+            <table>
+                <thead><tr><th>Провайдер</th><th>Протокол</th><th>Ключ</th><th>Модели</th><th>Тариф</th><th>Запрос</th><th>Ответ</th><th>Tool calls</th><th>Streaming</th><th>Готовность</th></tr></thead>
+                <tbody>
+                {% for item in view.readiness %}
+                <tr>
+                    <td>{{ item.provider_id }}</td>
+                    <td>{{ item.protocol }}</td>
+                    <td>{{ "есть" if item.has_api_key else "нет" }}</td>
+                    <td>{{ item.models | length }}</td>
+                    <td>{{ "да" if item.tariff_ready else "нет" }}</td>
+                    <td>{{ "ок" if item.probe.request_ok else "нет" }}</td>
+                    <td>{{ "ок" if item.probe.reply_ok else "нет" }}</td>
+                    <td>{{ "fixture ок, production нет" if item.tool_calls_fixture else "нет" }}</td>
+                    <td>{{ "production" if item.streaming_production else "fixture" if item.probe.streaming_fixture_ok else "нет" }}</td>
+                    <td>{{ "готова" if item.configuration_ready else (item.reasons | join(", ")) }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Внешних провайдеров пока нет.</p>{% endif %}
+            <p>Проверка офлайн: ключи не читаются, сеть не используется. Tool calls и streaming OpenAI-совместимого чата проверены фикстурами; production-адаптер пока отправляет только текстовые запросы.</p>
         </section>
         <section class="notice table-scroll">
             <h2>Сравнение провайдеров</h2>

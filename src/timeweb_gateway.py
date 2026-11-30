@@ -160,9 +160,11 @@ class TimewebService:
     """Owner-panel facade over the synthetic gateway."""
 
     def __init__(self, db_path, *, transport=None):
+        from src.provider_readiness import ProviderReadinessService
         db = DatabaseManager(str(Path(db_path)))
         self.catalog = ProviderCatalog(db)
         self.gateway = TimewebGateway(self.catalog, transport or SyntheticTimewebTransport())
+        self.readiness = ProviderReadinessService(db_path)
 
     def _timeweb_providers(self):
         return [row for row in self.catalog.list_providers() if row["provider_id"] == "timeweb"]
@@ -178,6 +180,7 @@ class TimewebService:
                         for row in providers if row["provider_id"].startswith("timeweb")],
             "models": [dict(row, has_api_key=row["provider_id"] in keys) for row in models],
             "comparison": self.gateway.compare(),
+            "readiness": self.readiness.status()["providers"],
             "synthetic": True,
             "base_url": BASE_URL,
         }

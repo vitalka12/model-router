@@ -85,7 +85,7 @@ class AgentFinanceBridge:
                      max_cost_kopecks, request_bytes, self._clock()))
             existing = self._row(project_id, job_id)
         status = self.gateway.get_approval_status(approval_id)
-        if status.get("status") in {"rejected", "expired", "used"}:
+        if status.get("status") in {"rejected", "expired", "used", "invalidated"}:
             raise FinanceBridgeError("approval " + status["status"])
         if status.get("status") != "approved":
             raise ApprovalPending("owner approval required")

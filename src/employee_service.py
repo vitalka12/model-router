@@ -125,6 +125,11 @@ class EmployeeService:
         return self.runtime.submit_from_message(project_id, message_id, actor="owner",
                                                 priority=priority)
 
+    def delegate(self, project_id, from_agent, to_agent, goal, *, parent_job=None,
+                 priority=0):
+        return self.runtime.submit(project_id, to_agent, goal, actor=from_agent,
+                                   parent_job=parent_job or None, priority=priority)
+
     def dispatch_inbox(self, project_id):
         """Turn direct owner/agent messages into queued jobs exactly once."""
         created = []

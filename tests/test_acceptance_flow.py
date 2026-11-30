@@ -89,8 +89,9 @@ class AcceptanceFlowTests(unittest.TestCase):
         """First pass waits for owner approval; second executes after decision."""
         executor = self.executor()
         self.assertIsNone(executor.run_once(project, agent_id))
-        self.assertEqual(self.runtime.get_job(project, job_id)["state"], "queued")
+        self.assertEqual(self.runtime.get_job(project, job_id)["state"], "waiting")
         self.approve(self.pending[job_id], decision)
+        self.runtime.resume_waiting(project, job_id)
         return executor.run_once(project, agent_id)
 
     def test_full_team_cycle_and_isolation(self):
@@ -145,6 +146,8 @@ class AcceptanceFlowTests(unittest.TestCase):
         executor = self.executor()
         self.assertIsNone(executor.run_once("cliner24", "anna"))
         self.approve(self.pending[job["job_id"]], "rejected")
+        self.runtime.resume_waiting("cliner24", job["job_id"])
+        done = executor.run_once("cliner24", "anna")
         done = executor.run_once("cliner24", "anna")
         self.assertEqual(done["state"], "failed")
         self.assertEqual(done["error"], "FinanceBridgeError")

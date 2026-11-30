@@ -456,12 +456,40 @@ class AgentRuntime:
                 if job["agent_id"] not in descendants(c, project_id, actor):
                     raise PermissionDenied("cancel outside authority")
             changed = c.execute("""UPDATE jobs SET state='cancelled', updated_at=?
-                WHERE project_id=? AND job_id=? AND state IN ('queued','running')""",
+                WHERE project_id=? AND job_id=? AND state IN ('queued','running','waiting')""",
                 (now, project_id, job_id)).rowcount
             if changed != 1:
                 raise RuntimeError_("job cannot be cancelled")
             self._audit(c, project_id, actor, "job_cancel", job_id, None, now)
         return self.get_job(project_id, job_id)
+
+    def wait_for_approval(self, project_id, job_id):
+        project_id, job_id = _id(project_id, "project"), _id(job_id, "job")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            updated = c.execute(
+                "UPDATE jobs SET state='waiting', updated_at=? "
+                "WHERE project_id=? AND job_id=? AND state='running'",
+                (self._clock(), project_id, job_id),
+            ).rowcount
+            if updated != 1:
+                raise RuntimeError_("job cannot wait")
+            self._audit(c, project_id, "system", "job_wait_approval", job_id, None,
+                        self._clock())
+
+    def resume_waiting(self, project_id, job_id):
+        project_id, job_id = _id(project_id, "project"), _id(job_id, "job")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            updated = c.execute(
+                """UPDATE jobs SET state='queued', attempts=max(attempts-1,0),
+                   updated_at=? WHERE project_id=? AND job_id=? AND state='waiting'""",
+                (self._clock(), project_id, job_id),
+            ).rowcount
+            if updated != 1:
+                raise RuntimeError_("job cannot resume")
+            self._audit(c, project_id, "system", "job_resume_approval", job_id, None,
+                        self._clock())
 
     def requeue(self, project_id, job_id):
         project_id, job_id = _id(project_id, "project"), _id(job_id, "job")

@@ -74,7 +74,18 @@ def format_epoch(value):
         return "н/д"
 
 
+def format_duration(value):
+    try:
+        seconds = max(0, int(value))
+    except (TypeError, ValueError):
+        return "н/д"
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours} ч {minutes:02d} мин {seconds:02d} с"
+
+
 templates.filters["epoch"] = format_epoch
+templates.filters["duration"] = format_duration
 
 
 def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
@@ -98,6 +109,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     app.state.mailbox = controller.group("mailbox")
     app.state.projects = controller.group("projects")
     app.state.employees = controller.group("employees")
+    app.state.runner = controller.group("runner")
     approvals = controller.group("approvals")
     shutdown = controller.group("shutdown")
     finance = controller.group("finance")
@@ -223,6 +235,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         "analytics": "Аналитика", "memory": "Память", "queue": "Очередь выполнения",
         "network": "Локальная сеть", "localhost": "Локальный хост",
         "projects": "Внешние проекты", "employees": "ИИ-сотрудники",
+        "executor": "Исполнитель",
         "approvals": "Согласование расходов",
         "timeweb": "Timeweb AI Gateway",
         "settings": "Настройки", "security": "Безопасность",
@@ -258,6 +271,10 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             elif section == "employees":
                 project = request.query_params.get("project", "cliner24")
                 view = await run_in_threadpool(app.state.employees.status, project)
+            elif section == "executor":
+                project = request.query_params.get("project", "cliner24")
+                view = await run_in_threadpool(app.state.runner.status)
+                view["project_query"] = project
             elif section == "timeweb":
                 view = await run_in_threadpool(app.state.timeweb.status)
             elif section == "security":
@@ -291,6 +308,13 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                     "partial": "Установка завершена с ошибками. Проверьте таблицу конфигураций.",
                     "assigned": "Задание поставлено в очередь. Агент заберёт его инструментом claim_agent_task.",
                     "cancelled": "Задание отменено.",
+                }.get(request.query_params.get("flash", ""), "")
+            elif section == "executor":
+                flash = {
+                    "started": "Исполнитель запускается. Статус обновится после первого heartbeat.",
+                    "stopped": "Запрошена остановка. Текущая задача будет завершена безопасно.",
+                    "restarted": "Исполнитель перезапущен.",
+                    "auto": "Настройка автоматического восстановления сохранена.",
                 }.get(request.query_params.get("flash", ""), "")
             elif section == "timeweb":
                 flash = {
@@ -1848,6 +1872,32 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
+    @app.post("/activity/employees/delegate")
+    async def employee_delegate(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","from_agent","to_agent","goal",
+                "parent_job","confirmed",
+            }), max_bytes=65536)
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(
+                app.state.employees.delegate, form["project_id"], form["from_agent"],
+                form["to_agent"], form["goal"], parent_job=form["parent_job"] or None,
+            )
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Делегирование отклонено полномочиями.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
     @app.post("/activity/employees/dispatch")
     async def employee_dispatch(request: Request):
         token = request.cookies.get(COOKIE_NAME)
@@ -1971,6 +2021,97 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         except Exception:
             return HTMLResponse("Timeweb Gateway недоступен.", status_code=503)
         return RedirectResponse("/activity/timeweb?flash=selected", status_code=303)
+
+    @app.post("/activity/executor/start")
+    async def executor_start(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","auto_recover","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.runner.start, form["project_id"],
+                                    auto_recover=form["auto_recover"] == "1")
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Исполнитель уже запущен или параметры неверны.", status_code=409)
+        except Exception:
+            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+        return RedirectResponse("/activity/executor?flash=started", status_code=303)
+
+    @app.post("/activity/executor/stop")
+    async def executor_stop(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.runner.stop)
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры.", status_code=400)
+        except Exception:
+            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+        return RedirectResponse("/activity/executor?flash=stopped", status_code=303)
+
+    @app.post("/activity/executor/restart")
+    async def executor_restart(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","auto_recover","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.runner.restart, form["project_id"],
+                                    auto_recover=form["auto_recover"] == "1")
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Перезапуск не завершён: исполнитель не остановился.", status_code=409)
+        except Exception:
+            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+        return RedirectResponse("/activity/executor?flash=restarted", status_code=303)
+
+    @app.post("/activity/executor/auto")
+    async def executor_auto(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","enabled","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.runner.set_auto_recover,
+                                    form["enabled"] == "1")
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры.", status_code=400)
+        except Exception:
+            return HTMLResponse("Контроллер исполнителя недоступен.", status_code=503)
+        return RedirectResponse("/activity/executor?flash=auto", status_code=303)
 
     @app.post("/logout")
     async def logout(request: Request):
