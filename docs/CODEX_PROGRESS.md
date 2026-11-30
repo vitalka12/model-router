@@ -734,3 +734,9 @@ Recovery: reserved освобождается, dispatched переводится
 `AgentExecutor` принимает `financial` и `provisioner`. Для новой job создаются task/attempt и pending approval, job возвращается в очередь и ждёт решения владельца. После `ApprovalGateway.decide(..., "approved")` повторный запуск резервирует средства через bridge, выполняет финальный dispatch, вызывает синтетическую модель, делает settle и только затем завершает job. Повторный запуск не создаёт вторую финансовую операцию: request_bytes и ID хранятся в outbox, состояние `awaiting_approval` не перепровизионируется.
 
 Добавлен сквозной тест `tests.test_executor_finance`: ожидание одобрения, затем выполнение и settle. Проверки: agent_finance 5/5, executor 3/3, executor_finance 1/1, runtime 5/5. Реальные платные API не вызывались.
+
+## 30.11.2026 — панель ИИ-сотрудников
+
+Добавлены `src/employee_service.py`, IPC-группа `employees`, раздел `/activity/employees` и серверные маршруты создания, включения/отключения и отмены задач. Панель показывает сотрудников, руководителя, модели, инструменты, бюджет, расход, статус и задачи; кнопки выполняют реальные операции Agent Runtime. Проект передаётся в запросе и проверяется runtime на серверной стороне.
+
+Проверки: `tests.test_employee_service` 2/2; panel auth — 22/22, включая HTTP-создание и отключение сотрудника.

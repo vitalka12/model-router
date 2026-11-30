@@ -85,6 +85,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     app.state.installer = controller.group("installer")
     app.state.mailbox = controller.group("mailbox")
     app.state.projects = controller.group("projects")
+    app.state.employees = controller.group("employees")
     approvals = controller.group("approvals")
     shutdown = controller.group("shutdown")
     finance = controller.group("finance")
@@ -209,7 +210,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         "statistics": "Статистика", "scores": "Оценки моделей",
         "analytics": "Аналитика", "memory": "Память", "queue": "Очередь выполнения",
         "network": "Локальная сеть", "localhost": "Локальный хост",
-        "projects": "Внешние проекты",
+        "projects": "Внешние проекты", "employees": "ИИ-сотрудники",
         "approvals": "Согласование расходов",
         "settings": "Настройки", "security": "Безопасность",
     }
@@ -241,6 +242,9 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 ]
             elif section == "projects":
                 view = await run_in_threadpool(app.state.projects.status)
+            elif section == "employees":
+                project = request.query_params.get("project", "cliner24")
+                view = await run_in_threadpool(app.state.employees.status, project)
             elif section == "security":
                 stopped, state_revision = await run_in_threadpool(shutdown.state)
                 view["stopped"] = stopped
@@ -1546,6 +1550,82 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         except Exception:
             return HTMLResponse("Почтовый ящик агентов недоступен.", status_code=503)
         return RedirectResponse("/activity/network?flash=cancelled", status_code=303)
+
+    @app.post("/activity/employees/create")
+    async def employee_create(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        session = owner.get_session(token)
+        if session is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","agent_id","role","parent_id","models","tools",
+                "budget","temporary","ttl","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(
+                app.state.employees.create, form["project_id"], form["agent_id"], form["role"],
+                parent_id=form["parent_id"] or None,
+                models=project_lists(form["models"]), tools=project_lists(form["tools"]),
+                budget_kopecks=parse_integer(form["budget"], 0, MAX_SQLITE_INTEGER),
+                temporary=form["temporary"] == "1",
+                ttl_seconds=int(form["ttl"]) if form["ttl"] else None,
+            )
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры сотрудника.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/state")
+    async def employee_state(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","agent_id","action","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.set_active, form["project_id"],
+                                    form["agent_id"], form["action"] == "enable")
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
+
+    @app.post("/activity/employees/cancel")
+    async def employee_cancel(request: Request):
+        token = request.cookies.get(COOKIE_NAME)
+        if owner.get_session(token) is None:
+            return HTMLResponse("Access denied", status_code=403)
+        try:
+            form = await read_catalog_form(request, frozenset({
+                "csrf_token","project_id","job_id","confirmed",
+            }))
+            if not owner.verify_csrf(token, form["csrf_token"]):
+                return HTMLResponse("Invalid CSRF token", status_code=403)
+            if form["confirmed"] != "1":
+                raise CatalogValidationError("Confirmation required")
+            await run_in_threadpool(app.state.employees.cancel_job, form["project_id"], form["job_id"])
+        except FormSizeError:
+            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except (CatalogValidationError, ValueError):
+            return HTMLResponse("Некорректные параметры.", status_code=400)
+        except Exception:
+            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/logout")
     async def logout(request: Request):

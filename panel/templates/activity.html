@@ -264,6 +264,88 @@
             {% else %}<p>Проектов пока нет.</p>{% endif %}
         </section>
         {% endif %}
+        {% if current == "employees" %}
+        <section class="notice">
+            <h2>Новый ИИ-сотрудник · проект {{ view.project_id }}</h2>
+            <form method="post" action="/activity/employees/create">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                <label>ID <input name="agent_id" maxlength="128" required></label>
+                <label>Роль <input name="role" maxlength="128" required></label>
+                <label>Руководитель <input name="parent_id" maxlength="128"></label>
+                <label>Модели <input name="models" placeholder="m1,m2"></label>
+                <label>Инструменты <input name="tools" placeholder="crm,mail"></label>
+                <label>Бюджет, коп. <input type="number" name="budget" min="0" value="0" required></label>
+                <label><input type="checkbox" name="temporary" value="1"> Временный</label>
+                <label>TTL, с <input type="number" name="ttl" min="30" max="86400"></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю создание</label>
+                <button type="submit">Создать сотрудника</button>
+            </form>
+        </section>
+        <section class="notice table-scroll">
+            <h2>Сотрудники</h2>
+            {% if view.agents %}
+            <table>
+                <thead><tr><th>ID</th><th>Роль</th><th>Руководитель</th><th>Модели</th><th>Инструменты</th><th>Бюджет</th><th>Расход</th><th>Статус</th><th>Действие</th></tr></thead>
+                <tbody>
+                {% for agent in view.agents %}
+                <tr>
+                    <td><code>{{ agent.agent_id }}</code></td>
+                    <td>{{ agent.role }}</td>
+                    <td>{{ agent.parent_id or "—" }}</td>
+                    <td>{{ agent.models | join(", ") }}</td>
+                    <td>{{ agent.tools | join(", ") }}</td>
+                    <td>{{ agent.budget_kopecks }}</td>
+                    <td>{{ agent.spent_kopecks }}</td>
+                    <td>{{ agent.status }}</td>
+                    <td>
+                        <form method="post" action="/activity/employees/state">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                            <input type="hidden" name="agent_id" value="{{ agent.agent_id }}">
+                            <input type="hidden" name="action" value="{{ 'disable' if agent.status == 'active' else 'enable' }}">
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">{{ "Отключить" if agent.status == 'active' else "Включить" }}</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Сотрудников пока нет.</p>{% endif %}
+        </section>
+        <section class="notice table-scroll">
+            <h2>Задачи</h2>
+            {% if view.jobs %}
+            <table>
+                <thead><tr><th>Job</th><th>Агент</th><th>Состояние</th><th>Приоритет</th><th>Попытки</th><th>Результат</th><th>Действие</th></tr></thead>
+                <tbody>
+                {% for job in view.jobs %}
+                <tr>
+                    <td><code>{{ job.job_id }}</code></td>
+                    <td>{{ job.agent_id }}</td>
+                    <td>{{ job.state }}</td>
+                    <td>{{ job.priority }}</td>
+                    <td>{{ job.attempts }}/{{ job.max_attempts }}</td>
+                    <td>{{ job.result or job.error or "—" }}</td>
+                    <td>
+                        {% if job.state in ("queued", "running") %}
+                        <form method="post" action="/activity/employees/cancel">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="project_id" value="{{ view.project_id }}">
+                            <input type="hidden" name="job_id" value="{{ job.job_id }}">
+                            <input type="hidden" name="confirmed" value="1">
+                            <button type="submit">Отменить</button>
+                        </form>
+                        {% else %}—{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>Задач пока нет.</p>{% endif %}
+        </section>
+        {% endif %}
         {% if current == "queue" %}
         <section class="notice">
             <h2>Управление очередью</h2>

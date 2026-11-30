@@ -138,6 +138,36 @@ class AgentRuntime:
             result["expires_at"] is None or result["expires_at"] > self._clock())
         return result
 
+    def list_agents(self, project_id):
+        project_id = _id(project_id, "project")
+        with closing(self._db()) as c:
+            rows = c.execute("SELECT * FROM agents WHERE project_id=? ORDER BY agent_id",
+                             (project_id,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["models"], item["tools"] = json.loads(item["models"]), json.loads(item["tools"])
+            item["active"] = item["status"] == "active" and (
+                item["expires_at"] is None or item["expires_at"] > self._clock())
+            result.append(item)
+        return result
+
+    def set_status(self, project_id, agent_id, active):
+        project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
+        if type(active) is not bool:
+            raise RuntimeError_("invalid status")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            changed = c.execute(
+                "UPDATE agents SET status=? WHERE project_id=? AND agent_id=?",
+                ("active" if active else "disabled", project_id, agent_id),
+            ).rowcount
+            if changed != 1:
+                raise RuntimeError_("agent not found")
+            self._audit(c, project_id, "owner", "agent_" + ("enable" if active else "disable"),
+                        None, agent_id, self._clock())
+        return True
+
     def submit(self, project_id, agent_id, goal, *, actor=None, priority=0, parent_job=None,
                max_attempts=2, deadline=None):
         project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")

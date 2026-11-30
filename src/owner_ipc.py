@@ -39,6 +39,7 @@ _READ = {
     "installer": {"status"},
     "mailbox": {"status"},
     "projects": {"status", "budget", "check"},
+    "employees": {"status"},
 }
 _WRITE = {
     "catalog_management": {
@@ -52,6 +53,7 @@ _WRITE = {
     "installer": {"apply", "remove"},
     "mailbox": {"assign", "cancel"},
     "projects": {"create", "rotate", "revoke", "set_active"},
+    "employees": {"create", "set_active", "cancel_job"},
 }
 _ERRORS = {
     cls.__name__: cls for cls in (CatalogValidationError, CatalogNotFoundError, CatalogKeyBindingError,
@@ -149,6 +151,7 @@ class OwnerService:
         from src.mailbox_service import MailboxService
         from src.mcp_installer import McpInstaller
         from src.project_service import ProjectService
+        from src.employee_service import EmployeeService
         from src.queue_service import QueueService
         from src.shutdown import EmergencyShutdown
         from src.transfer_service import TransferService
@@ -190,6 +193,10 @@ class OwnerService:
             "projects": ProjectService(
                 os.environ.get("MODEL_ROUTER_INTEGRATION_DIR")
                 or Path(db_path).parent / "integration"
+            ),
+            "employees": EmployeeService(
+                os.environ.get("MODEL_ROUTER_RUNTIME_DIR")
+                or Path(db_path).parent / "agents-runtime"
             ),
         }
 

@@ -303,5 +303,28 @@ class TestPanelAuth(unittest.TestCase):
         self.assertFalse(rows[0]["active"])
 
 
+    def test_21_employee_panel_creates_and_disables(self):
+        self.login()
+        page = self.client.get("/activity/employees")
+        self.assertEqual(page.status_code, 200)
+        token = self.csrf("/activity/employees")
+        response = self.client.post(
+            "/activity/employees/create",
+            data={"csrf_token": token, "project_id": "cliner24", "agent_id": "anna",
+                  "role": "director", "parent_id": "", "models": "m1", "tools": "crm",
+                  "budget": "100", "temporary": "0", "ttl": "", "confirmed": "1"},
+            headers={"Origin": ORIGIN}, follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("anna", self.client.get("/activity/employees").text)
+        token = self.csrf("/activity/employees")
+        response = self.client.post(
+            "/activity/employees/state",
+            data={"csrf_token": token, "project_id": "cliner24", "agent_id": "anna",
+                  "action": "disable", "confirmed": "1"},
+            headers={"Origin": ORIGIN}, follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+
 if __name__ == "__main__":
     unittest.main()
