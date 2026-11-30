@@ -56,6 +56,7 @@ class ExecutorFinanceTests(unittest.TestCase):
         executor = AgentExecutor(
             self.runtime, lambda *_: {"text": "ok", "cost_kopecks": 10},
             financial=self.bridge, provisioner=self.provisioner,
+            cost_estimator=lambda *_: 100,
         )
         self.assertIsNone(executor.run_once("cliner24", "anna"))
         self.assertEqual(self.runtime.get_job("cliner24", self.job["job_id"])["state"], "queued")
@@ -74,6 +75,7 @@ class ExecutorFinanceTests(unittest.TestCase):
                               else {"text": "done", "cost_kopecks": 60}),
             tool_executor=lambda n, a: {"ok": True},
             financial=self.bridge, provisioner=self.provisioner,
+            cost_estimator=lambda *_: 100,
         )
         self.assertIsNone(executor.run_once("cliner24", "anna"))
         self.gateway.decide(self.approval, "approved")

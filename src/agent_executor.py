@@ -18,7 +18,8 @@ class ExecutorError(ValueError):
 
 class AgentExecutor:
     def __init__(self, runtime, model, *, tool_executor=None, supervisor=None,
-                 financial=None, provisioner=None, max_steps=5, clock=None):
+                 financial=None, provisioner=None, cost_estimator=None,
+                 max_steps=5, clock=None):
         if not callable(model):
             raise ExecutorError("model callable required")
         if tool_executor is not None and not callable(tool_executor):
@@ -29,6 +30,9 @@ class AgentExecutor:
         if type(max_steps) is not int or not 1 <= max_steps <= 32:
             raise ExecutorError("invalid max steps")
         self.max_steps = max_steps
+        if cost_estimator is not None and not callable(cost_estimator):
+            raise ExecutorError("cost estimator must be callable")
+        self.cost_estimator = cost_estimator or (lambda *_: 0)
         if (financial is None) != (provisioner is None):
             raise ExecutorError("financial bridge and provisioner must be paired")
         self._clock = clock if callable(clock) else lambda: int(time.time())
@@ -77,19 +81,26 @@ class AgentExecutor:
                 if not self.financial.dispatch(project_id, job["job_id"], context["request_bytes"]):
                     return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                                error="dispatch_denied")
-            response = self.model(model_id, job["goal"], tuple(agent["tools"]))
             history, total_cost, steps, step_index = [], 0, 0, 0
             while True:
                 steps += 1
                 if steps > self.max_steps:
                     raise ExecutorError("tool step limit exceeded")
+                estimate = self.cost_estimator(model_id, job["goal"]) if self.financial is not None else 0
+                if self.financial is not None:
+                    self.financial.record_step(project_id, job["job_id"],
+                                               step_index, estimate)
+                if step_index == 0:
+                    response = self.model(model_id, job["goal"], tuple(agent["tools"]))
+                else:
+                    response = self.model(model_id, job["goal"], tuple(agent["tools"]),
+                                          context=list(history))
                 if not isinstance(response, dict) or "text" not in response:
                     raise ExecutorError("invalid model response")
                 step_cost = response.get("cost_kopecks", 0)
+                if self.financial is not None and step_cost > estimate:
+                    raise ExecutorError("step cost exceeds reserved estimate")
                 total_cost += step_cost
-                if self.financial is not None:
-                    self.financial.record_step(project_id, job["job_id"],
-                                               step_index, step_cost)
                 step_index += 1
                 tool = response.get("tool")
                 if tool is None:
@@ -104,8 +115,6 @@ class AgentExecutor:
                                                error="tool executor unavailable")
                 tool_result = self.tool_executor(tool["name"], tool["arguments"])
                 history.append({"tool": tool, "result": tool_result})
-                response = self.model(model_id, job["goal"], tuple(agent["tools"]),
-                                      context=list(history))
             result = {"text": str(response["text"])[:8192], "model_id": model_id,
                       "tokens": response.get("tokens", {}), "tool_calls": len(history),
                       "tool_history": history}
