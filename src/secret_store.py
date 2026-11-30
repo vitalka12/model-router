@@ -52,6 +52,18 @@ class SecretStore:
         if not self.is_available():
             raise SecretStoreUnavailableError('Protected storage unavailable')
 
+    def dpapi_selftest(self):
+        """Encrypt and decrypt a random probe; never persists or returns it."""
+        self._require()
+        probe = os.urandom(16)
+        entropy = b'MODEL-ROUTER/v1/selftest'
+        try:
+            encrypted = _dpapi(probe, entropy)
+            plain = _dpapi(encrypted, entropy, decrypt=True)
+            return plain == probe
+        except SecretStoreUnavailableError:
+            return False
+
     def _path(self, ref):
         if not isinstance(ref, str) or not re.fullmatch(r'[0-9a-f]{32}', ref):
             raise SecretStoreUnavailableError('Invalid protected reference')

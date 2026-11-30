@@ -33,7 +33,7 @@ from panel.catalog_forms import (
 
 from src.agent_mailbox import MailboxError
 from src.integration_gateway import GatewayError
-from src.key_import import KeyImportError
+from src.key_import import KeyImportError, describe_key_error
 from src.mcp_installer import InstallerError
 from src.owner_ipc import OwnerChannelUnavailable, OwnerClient
 from src.paid_policy import PaidPolicyConflict
@@ -1183,12 +1183,17 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 raise CatalogValidationError("Invalid ID")
             provider_id = CatalogManagementService.validate_id(ids[0])
             status = await run_in_threadpool(keys.provider_key_status, provider_id)
+            storage = await run_in_threadpool(keys.key_storage_status)
         except CatalogValidationError:
             return provider_state_error("Некорректный идентификатор.", 400)
         except KeyError:
             return provider_state_error("Провайдер не найден.", 404)
+        except Exception:
+            storage = {"dpapi_available": False, "dpapi_selftest": False,
+                       "vault_exists": False, "vault_writable": False,
+                       "vault_path": "недоступен"}
         return HTMLResponse(templates.get_template("provider_key.html").render(
-            provider=status, csrf_token=session.csrf_token))
+            provider=status, storage=storage, csrf_token=session.csrf_token))
 
     @app.post("/providers/key")
     async def provider_key_save(request: Request):
@@ -1209,9 +1214,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             await run_in_threadpool(keys.import_key, provider_id, form["key"], replace)
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
-        except (CatalogValidationError, ValueError, KeyImportError):
-            return HTMLResponse("Ключ не сохранён. Проверьте провайдера, формат и признак замены.",
-                                status_code=400)
+        except KeyImportError as error:
+            message = describe_key_error(error)
+            status_code = 503 if ("DPAPI" in message or "хранилище" in message) else 400
+            return HTMLResponse(message, status_code=status_code)
+        except (CatalogValidationError, ValueError, KeyError):
+            return HTMLResponse("Некорректные параметры формы ключа.", status_code=400)
         except Exception:
             return HTMLResponse("Защищённое хранилище ключей недоступно.", status_code=503)
         return RedirectResponse("/providers/key?provider_id=" + provider_id, status_code=303)

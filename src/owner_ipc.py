@@ -16,6 +16,10 @@ from panel.catalog_management import (
 )
 from src.agent_mailbox import MailboxError
 from src.integration_gateway import GatewayError
+from src.key_import import (
+    KeyAlreadyPresent, KeyFormatError, KeyImportError, KeyProviderMissing,
+    KeyStorageUnavailable,
+)
 from src.mcp_installer import InstallerError
 from src.paid_policy import PaidPolicyConflict
 from src.shutdown import StaleShutdownState
@@ -33,7 +37,7 @@ _READ = {
     "approvals": {"get_approval_status"},
     "shutdown": {"state"},
     "finance": {"get_budget", "operation_status", "paid_requests_state", "settings_view"},
-    "keys": {"provider_key_status"},
+    "keys": {"provider_key_status", "key_storage_status"},
     "queue": {"status"},
     "transfer": {"prepare"},
     "installer": {"status"},
@@ -67,7 +71,10 @@ _ERRORS = {
     cls.__name__: cls for cls in (CatalogValidationError, CatalogNotFoundError, CatalogKeyBindingError,
                                   CatalogStaleError, CatalogConflictError, InstallerError,
                                   MailboxError, GatewayError, PaidPolicyConflict,
-                                  StaleShutdownState, KeyError, TypeError, ValueError)
+                                  StaleShutdownState, KeyImportError,
+                                  KeyStorageUnavailable, KeyAlreadyPresent,
+                                  KeyFormatError, KeyProviderMissing, KeyError,
+                                  TypeError, ValueError)
 }
 
 
@@ -239,6 +246,10 @@ class OwnerService:
         row = rows[0]
         return {key: row[key] for key in ("operation_id", "operation_type", "result_code", "financial_date_msk")}
 
+    def _key_vault(self):
+        return (os.environ.get("MODEL_ROUTER_KEY_VAULT")
+                or Path(self.db.db_path).parent / "key-vault")
+
     def import_key(self, provider_id, value, replace=False):
         """Owner-panel key import. Only metadata is returned."""
         from src.finance import validate_identifier
@@ -246,10 +257,30 @@ class OwnerService:
         validate_identifier(provider_id, "provider_id")
         if type(replace) is not bool:
             raise ValueError("invalid replace flag")
-        vault = (os.environ.get("MODEL_ROUTER_KEY_VAULT")
-                 or Path(self.db.db_path).parent / "key-vault")
-        return store_provider_key_value(self.db.path, vault, provider_id, value,
-                                        replace=replace)
+        return store_provider_key_value(self.db.db_path, self._key_vault(),
+                                        provider_id, value, replace=replace)
+
+    def key_storage_status(self):
+        """DPAPI diagnostics only; no key or ciphertext is returned."""
+        from src.secret_store import SecretStore
+        vault = Path(self._key_vault())
+        store = SecretStore("dpapi", db=self.db, directory=vault)
+        available = store.is_available()
+        probed = False
+        if available:
+            try:
+                probed = store.dpapi_selftest()
+            except Exception:
+                probed = False
+        check_path = vault if vault.exists() else vault.parent
+        writable = False
+        try:
+            writable = os.access(check_path, os.W_OK)
+        except OSError:
+            writable = False
+        return {"dpapi_available": available, "dpapi_selftest": probed,
+                "vault_exists": vault.is_dir(), "vault_writable": writable,
+                "vault_path": str(vault)}
 
     def provider_key_status(self, provider_id):
         from src.finance import validate_identifier

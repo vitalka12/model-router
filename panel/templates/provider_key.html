@@ -12,6 +12,18 @@
         <section class="notice">
             <p>{{ "Ключ зарегистрирован" if provider.registered else "Ключ не зарегистрирован" }}</p>
             <p>Ключ шифруется Windows DPAPI и никогда не возвращается в панель, MCP или модель.</p>
+            <ul>
+                <li>DPAPI доступен: {{ "да" if storage.dpapi_available else "нет" }}</li>
+                <li>DPAPI self-test: {{ "успешно" if storage.dpapi_selftest else "ошибка" }}</li>
+                <li>Vault существует: {{ "да" if storage.vault_exists else "нет (будет создан)" }}</li>
+                <li>Vault доступен для записи: {{ "да" if storage.vault_writable else "нет" }}</li>
+            </ul>
+            {% if not storage.dpapi_available or not storage.dpapi_selftest %}
+            <p>Сохранение ключа заблокировано: Windows DPAPI недоступен в текущем профиле.</p>
+            {% endif %}
+            {% if not storage.vault_writable %}
+            <p>Сохранение ключа заблокировано: каталог vault недоступен для записи.</p>
+            {% endif %}
             <form method="post" action="/providers/key" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="provider_id" value="{{ provider.provider_id }}">

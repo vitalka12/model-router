@@ -838,3 +838,15 @@ Agent Executor теперь выполняет цикл model → tool → resul
 В панели исполнителя появился выбор режима synthetic/real; по умолчанию synthetic. Real-gate блокирует запуск с причинами `api_key_absent`, `provider_not_ready`, `model_not_ready`, `model_tool_capability_missing`, `real_model_not_configured`. Readiness провайдеров показывает модели с tools/streaming/reasoning.
 
 Проверки: `tests.test_openai_compat` 7/7, `tests.test_real_executor` 6/6 (включая реальный daemon-цикл через локальный HTTP-имитатор), `tests.test_provider_readiness` 5/5. Полная регрессия: 991 тест, 990 успешных, 0 ошибок, 1 прежний пропуск, 340.636 секунды.
+
+## 01.12.2026 — исправление сохранения API-ключа через панель
+
+Причина ошибки: `OwnerService.import_key` обращался к несуществующему атрибуту `DatabaseManager.path`, из-за чего возникал `AttributeError` и панель показывала общее сообщение «Защищённое хранилище ключей недоступно». Исправлено на `db.db_path`.
+
+Диагностика через безопасные классы ошибок: `KeyStorageUnavailable`, `KeyAlreadyPresent`, `KeyFormatError`, `KeyProviderMissing`. Они проходят owner-канал, панель показывает конкретную причину без ключа: DPAPI недоступен, vault недоступен, провайдер не найден/архивирован, ключ уже сохранён, неверный формат. Недостающие поля формы и CSRF дают 400/403.
+
+Страница ключа показывает DPAPI self-test и доступность vault. Проверены HTML-форма, сохранение, чтение, замена и удаление тестового ключа через DPAPI, отсутствие ключа на странице и в статусах. `pywin32` и `crypt32` доступны в `.venv`; DPAPI self-test успешен.
+
+Проверки: `tests.test_panel_key` 7/7, `tests.test_key_import` 6/6, `tests.test_secret_store`, `tests.test_owner_ipc`, панельные HTTP-тесты — все успешно.
+
+Полная регрессия после исправления: 998 тестов, 997 успешных, 0 ошибок, 1 прежний пропуск, 284.980 секунды. Рабочая БД, реальные ключи, CLINER24-prod-copy, main и develop не изменялись.
