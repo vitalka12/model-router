@@ -399,7 +399,7 @@
             {% if view.messages %}
             <div class="table-scroll">
             <table>
-                <thead><tr><th>ID</th><th>От</th><th>Кому</th><th>Текст</th><th>Статус</th><th>Задача</th><th>Действие</th></tr></thead>
+                <thead><tr><th>ID</th><th>От</th><th>Кому</th><th>Текст</th><th>Статус</th><th>Время</th><th>Задача</th><th>Действие</th></tr></thead>
                 <tbody>
                 {% for message in view.messages %}
                 <tr>
@@ -408,6 +408,7 @@
                     <td>{{ message.recipient }}</td>
                     <td>{{ message.body }}</td>
                     <td>{{ message.status }}</td>
+                    <td>{{ message.created_at | epoch }}</td>
                     <td>{{ message.job_id or "—" }}</td>
                     <td>
                         {% if message.status == "sent" and message.recipient != "group" %}

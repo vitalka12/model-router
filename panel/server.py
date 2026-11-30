@@ -66,6 +66,17 @@ templates = Environment(
 )
 
 
+def format_epoch(value):
+    from datetime import datetime, timezone
+    try:
+        return datetime.fromtimestamp(int(value), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "н/д"
+
+
+templates.filters["epoch"] = format_epoch
+
+
 def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     app = FastAPI(
         title="MODEL ROUTER",

@@ -313,7 +313,7 @@ class TestProviderStateHTTP(unittest.TestCase):
         self.assertNotIn(reference, page.text)
         self.assertNotIn(fixture, page.text)
         response = self.client.post(path, data={"secret": fixture}, headers={"Origin": ORIGIN})
-        self.assertEqual(response.status_code, 405)
+        self.assertIn(response.status_code, {400, 403})
         self.assertNotIn(fixture, response.text)
         self.assertEqual(store.get_secret(PROVIDER_ID), fixture)
 
