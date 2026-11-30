@@ -1,0 +1,77 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.agent_runtime import AgentRuntime, RuntimeError_
+
+
+class AgentRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.clock = [1000]
+        self.runtime = AgentRuntime(directory.name, max_parallel=2, clock=lambda: self.clock[0])
+        self.runtime.initialize()
+        self.runtime.register_agent("anna", "cliner24", "director", models=("m1", "m2"),
+                                    tools=("crm", "mail"), budget_kopecks=1000)
+
+    def test_01_hierarchy_and_scope_subset(self):
+        self.runtime.register_agent("analyst", "cliner24", "analyst", actor="anna",
+                                    parent_id="anna", models=("m1",), tools=("crm",),
+                                    budget_kopecks=300)
+        with self.assertRaises(RuntimeError_):
+            self.runtime.register_agent("bad", "cliner24", "agent", actor="anna",
+                                        parent_id="anna", models=("m3",), tools=("crm",))
+        with self.assertRaises(RuntimeError_):
+            self.runtime.register_agent("bad2", "cliner24", "agent", actor="anna",
+                                        parent_id="anna", tools=("crm",), budget_kopecks=2000)
+
+    def test_02_parallel_limit_and_claim(self):
+        self.runtime.register_agent("one", "cliner24", "agent", models=("m1",), tools=("crm",), budget_kopecks=100)
+        self.runtime.register_agent("two", "cliner24", "agent", models=("m1",), tools=("crm",), budget_kopecks=100)
+        self.runtime.submit("cliner24", "one", "a")
+        self.runtime.submit("cliner24", "two", "b")
+        self.assertIsNotNone(self.runtime.claim("cliner24", "one"))
+        self.assertIsNotNone(self.runtime.claim("cliner24", "two"))
+        self.runtime.submit("cliner24", "one", "c")
+        self.assertIsNone(self.runtime.claim("cliner24", "one"))
+
+    def test_03_finish_retry_budget_and_result(self):
+        self.runtime.register_agent("worker", "cliner24", "agent", models=("m1",), tools=("crm",), budget_kopecks=100)
+        job = self.runtime.submit("cliner24", "worker", "work", max_attempts=2)
+        self.runtime.claim("cliner24", "worker")
+        retry = self.runtime.finish("cliner24", job["job_id"], actor="worker", error="temporary")
+        self.assertEqual(retry["state"], "queued")
+        self.runtime.claim("cliner24", "worker")
+        done = self.runtime.finish("cliner24", job["job_id"], actor="worker", result={"ok": 1}, cost_kopecks=100)
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(self.runtime.get_agent("cliner24", "worker")["spent_kopecks"], 100)
+        with self.assertRaises(RuntimeError_):
+            self.runtime.submit("cliner24", "worker", "over budget")
+            self.runtime.claim("cliner24", "worker")
+            self.runtime.finish("cliner24", "job-missing", actor="worker")
+
+    def test_04_project_isolation_and_delegation(self):
+        self.runtime.register_agent("worker", "cliner24", "agent", actor="anna",
+                                    parent_id="anna", models=("m1",), tools=("crm",), budget_kopecks=100)
+        job = self.runtime.submit("cliner24", "worker", "work")
+        with self.assertRaises(RuntimeError_):
+            self.runtime.get_job("other", job["job_id"])
+        with self.assertRaises(RuntimeError_):
+            self.runtime.submit("other", "worker", "work")
+        child = self.runtime.register_agent("temp", "cliner24", "agent", actor="worker",
+                                            parent_id="worker", models=("m1",), tools=("crm",),
+                                            budget_kopecks=50, temporary=True, ttl_seconds=60)
+        self.assertTrue(child["temporary"])
+        with self.assertRaises(RuntimeError_):
+            self.runtime.submit("other", "temp", "work")
+
+    def test_05_temporary_expiry_and_actions(self):
+        self.runtime.register_agent("temp", "cliner24", "agent", actor="anna", parent_id="anna",
+                                    models=("m1",), tools=("crm",), budget_kopecks=50,
+                                    temporary=True, ttl_seconds=30)
+        self.runtime.submit("cliner24", "temp", "work")
+        self.clock[0] += 31
+        self.assertIsNone(self.runtime.claim("cliner24", "temp"))
+        actions = self.runtime.actions("cliner24")
+        self.assertTrue(actions)
