@@ -1,0 +1,66 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.agent_executor import AgentExecutor
+from src.agent_finance import AgentFinanceBridge
+from src.agent_runtime import AgentRuntime
+from src.approval import ApprovalGateway
+from src.database import DatabaseManager
+from src.finance import FinanceController
+from src.provider_catalog import ProviderCatalog
+
+
+class ExecutorFinanceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.db = DatabaseManager(str(self.root / "router.sqlite3"))
+        self.db.initialize(110000)
+        self.finance = FinanceController(self.db, 110000)
+        self.finance.set_paid_requests(True, 0)
+        catalog = ProviderCatalog(self.db)
+        catalog.add_provider("provider", "Provider", "builtin")
+        catalog.set_verified("provider", "provider", True)
+        catalog.set_provider_state("provider", active=True)
+        catalog.add_model("m1", "provider", "Model", "api", "L1")
+        catalog.set_verified("model", "m1", True)
+        catalog.set_model_state("m1", active=True)
+        self.gateway = ApprovalGateway(self.db, self.finance)
+        self.bridge = AgentFinanceBridge(self.root, self.gateway, self.finance)
+        self.bridge.initialize()
+        self.runtime = AgentRuntime(self.root / "runtime", clock=lambda: 1000)
+        self.runtime.initialize()
+        self.runtime.register_agent("anna", "cliner24", "director",
+                                    models=("m1",), tools=(), budget_kopecks=1000)
+        self.job = self.runtime.submit("cliner24", "anna", "synthetic job")
+        self.approval = None
+
+    def provisioner(self, project, job, agent, model_id):
+        task_id, attempt_id = "task-" + job["job_id"], "att-" + job["job_id"]
+        with self.db.transaction() as c:
+            c.execute("INSERT INTO tasks(task_id,user_query_hash,financial_date_msk) VALUES (?, 'h', ?)",
+                      (task_id, self.db._moscow_date_from_utc(self.db._now_utc())))
+            c.execute("INSERT INTO task_attempts(attempt_id,task_id,model_id,provider_id) VALUES (?,?, 'm1','provider')",
+                      (attempt_id, task_id))
+        approval = self.gateway.create(task_id=task_id, attempt_id=attempt_id,
+                                       provider_id="provider", model_id="m1",
+                                       request_bytes=b"syn", max_cost_kopecks=100)
+        self.gateway.submit(approval)
+        self.approval = approval
+        return {"task_id": task_id, "attempt_id": attempt_id, "approval_id": approval,
+                "request_bytes": b"syn", "max_cost_kopecks": 100}
+
+    def test_owner_approval_then_execution(self):
+        executor = AgentExecutor(
+            self.runtime, lambda *_: {"text": "ok", "cost_kopecks": 10},
+            financial=self.bridge, provisioner=self.provisioner,
+        )
+        self.assertIsNone(executor.run_once("cliner24", "anna"))
+        self.assertEqual(self.runtime.get_job("cliner24", self.job["job_id"])["state"], "queued")
+        self.assertEqual(self.gateway.decide(self.approval, "approved"), "approved")
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(done["cost_kopecks"], 10)
+        self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "settled")

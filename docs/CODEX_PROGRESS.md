@@ -728,3 +728,9 @@ Recovery: reserved освобождается, dispatched переводится
 `AgentFinanceBridge.recover` для состояния `reserved` больше не освобождает резерв автоматически: сначала проверяется audit-маркер `simulation_dispatch`. Если маркер есть, операция переводится в `uncertain`, резерв сохраняется; освобождение выполняется только при отсутствии маркера. Добавлен тест, где dispatch выполнен в обход outbox, и recovery возвращает `uncertain`.
 
 Проверки: `tests.test_agent_finance` 5/5.
+
+## 30.11.2026 — Executor подключён к финансовому bridge
+
+`AgentExecutor` принимает `financial` и `provisioner`. Для новой job создаются task/attempt и pending approval, job возвращается в очередь и ждёт решения владельца. После `ApprovalGateway.decide(..., "approved")` повторный запуск резервирует средства через bridge, выполняет финальный dispatch, вызывает синтетическую модель, делает settle и только затем завершает job. Повторный запуск не создаёт вторую финансовую операцию: request_bytes и ID хранятся в outbox, состояние `awaiting_approval` не перепровизионируется.
+
+Добавлен сквозной тест `tests.test_executor_finance`: ожидание одобрения, затем выполнение и settle. Проверки: agent_finance 5/5, executor 3/3, executor_finance 1/1, runtime 5/5. Реальные платные API не вызывались.

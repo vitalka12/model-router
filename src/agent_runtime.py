@@ -270,6 +270,18 @@ class AgentRuntime:
             self._audit(c, project_id, actor, "job_cancel", job_id, None, now)
         return self.get_job(project_id, job_id)
 
+    def requeue(self, project_id, job_id):
+        project_id, job_id = _id(project_id, "project"), _id(job_id, "job")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            updated = c.execute(
+                "UPDATE jobs SET state='queued', updated_at=? WHERE project_id=? AND job_id=? AND state='running'",
+                (self._clock(), project_id, job_id),
+            ).rowcount
+            if updated != 1:
+                raise RuntimeError_("job cannot be requeued")
+            self._audit(c, project_id, "system", "job_requeue", job_id, None, self._clock())
+
     def recover(self, project_id, *, older_than=300):
         project_id = _id(project_id, "project")
         now = self._clock()

@@ -16,6 +16,10 @@ class FinanceBridgeError(ValueError):
     pass
 
 
+class ApprovalPending(FinanceBridgeError):
+    pass
+
+
 class AgentFinanceBridge:
     def __init__(self, directory, gateway, finance, *, clock=None):
         self.path = Path(directory) / "agent-finance-outbox.sqlite3"
@@ -31,7 +35,10 @@ class AgentFinanceBridge:
                 task_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
                 approval_id TEXT NOT NULL, reservation_id TEXT, request_id TEXT,
                 state TEXT NOT NULL, max_cost_kopecks INTEGER NOT NULL,
-                actual_cost_kopecks INTEGER, updated_at INTEGER NOT NULL) STRICT""")
+                actual_cost_kopecks INTEGER, request_bytes BLOB, updated_at INTEGER NOT NULL) STRICT""")
+            existing = {row[1] for row in c.execute("PRAGMA table_info(outbox)")}
+            if "request_bytes" not in existing:
+                c.execute("ALTER TABLE outbox ADD COLUMN request_bytes BLOB")
 
     def _db(self):
         if not self.path.is_file():
@@ -48,15 +55,34 @@ class AgentFinanceBridge:
             raise FinanceBridgeError("operation not found")
         return row
 
+    def state(self, project_id, job_id):
+        try:
+            return self._row(project_id, job_id)["state"]
+        except FinanceBridgeError:
+            return None
+
     def prepare(self, project_id, job_id, *, task_id, attempt_id, approval_id,
                 request_bytes, max_cost_kopecks):
+        existing = None
         try:
-            return self._row(project_id, job_id)
+            existing = self._row(project_id, job_id)
         except FinanceBridgeError:
             pass
+        if existing is not None and existing["state"] != "awaiting_approval":
+            return existing
+        if existing is None:
+            with closing(self._db()) as c, c:
+                c.execute("BEGIN IMMEDIATE")
+                c.execute("""INSERT INTO outbox(job_id,project_id,task_id,attempt_id,approval_id,
+                    state,max_cost_kopecks,request_bytes,updated_at)
+                    VALUES(?,?,?,?,?,'awaiting_approval',?,?,?)
+                    ON CONFLICT(job_id) DO NOTHING""",
+                    (job_id, project_id, task_id, attempt_id, approval_id,
+                     max_cost_kopecks, request_bytes, self._clock()))
+            existing = self._row(project_id, job_id)
         status = self.gateway.get_approval_status(approval_id)
         if status.get("status") != "approved":
-            raise FinanceBridgeError("approval is not approved")
+            raise ApprovalPending("owner approval required")
         reserved = self.gateway.reserve_simulation(
             approval_id, task_id=task_id, attempt_id=attempt_id,
             provider_id=status["provider_id"], model_id=status["model_id"],
@@ -67,12 +93,9 @@ class AgentFinanceBridge:
         now = self._clock()
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
-            c.execute("""INSERT INTO outbox(job_id,project_id,task_id,attempt_id,approval_id,
-                reservation_id,request_id,state,max_cost_kopecks,updated_at)
-                VALUES(?,?,?,?,?,?,?,'reserved',?,?)
-                ON CONFLICT(job_id) DO NOTHING""",
-                (job_id, project_id, task_id, attempt_id, approval_id,
-                 reserved["reservation_id"], reserved["request_id"], max_cost_kopecks, now))
+            c.execute("""UPDATE outbox SET reservation_id=?, request_id=?, state='reserved',
+                updated_at=? WHERE job_id=?""",
+                (reserved["reservation_id"], reserved["request_id"], now, job_id))
         return self._row(project_id, job_id)
 
     def dispatch(self, project_id, job_id, request_bytes):

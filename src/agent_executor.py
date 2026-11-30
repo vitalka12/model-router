@@ -17,13 +17,17 @@ class ExecutorError(ValueError):
 
 
 class AgentExecutor:
-    def __init__(self, runtime, model, *, tool_executor=None, supervisor=None, clock=None):
+    def __init__(self, runtime, model, *, tool_executor=None, supervisor=None,
+                 financial=None, provisioner=None, clock=None):
         if not callable(model):
             raise ExecutorError("model callable required")
         if tool_executor is not None and not callable(tool_executor):
             raise ExecutorError("tool executor must be callable")
         self.runtime, self.model = runtime, model
         self.tool_executor, self.supervisor = tool_executor, supervisor
+        self.financial, self.provisioner = financial, provisioner
+        if (financial is None) != (provisioner is None):
+            raise ExecutorError("financial bridge and provisioner must be paired")
         self._clock = clock if callable(clock) else lambda: int(time.time())
 
     def run_once(self, project_id, agent_id):
@@ -42,6 +46,34 @@ class AgentExecutor:
                 return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                            error="no model granted")
             model_id = agent["models"][0]
+            if self.financial is not None:
+                from src.agent_finance import ApprovalPending, FinanceBridgeError
+                state = self.financial.state(project_id, job["job_id"])
+                context = None
+                try:
+                    if state is None:
+                        context = self.provisioner(project_id, job, agent, model_id)
+                    if state == "uncertain":
+                        return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
+                                                   error="financial_uncertain")
+                    if state == "settled":
+                        return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
+                                                   error="result_recovery_required")
+                    if context is None:
+                        row = self.financial._row(project_id, job["job_id"])
+                        context = {"task_id": row["task_id"], "attempt_id": row["attempt_id"],
+                                   "approval_id": row["approval_id"],
+                                   "request_bytes": row["request_bytes"],
+                                   "max_cost_kopecks": row["max_cost_kopecks"]}
+                    operation = self.financial.prepare(
+                        project_id, job["job_id"], **context,
+                    )
+                except ApprovalPending:
+                    self.runtime.requeue(project_id, job["job_id"])
+                    return None
+                if not self.financial.dispatch(project_id, job["job_id"], context["request_bytes"]):
+                    return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
+                                               error="dispatch_denied")
             response = self.model(model_id, job["goal"], tuple(agent["tools"]))
             if not isinstance(response, dict) or "text" not in response:
                 raise ExecutorError("invalid model response")
@@ -59,6 +91,8 @@ class AgentExecutor:
                                                error="tool executor unavailable")
                 result["tool_result"] = self.tool_executor(tool["name"], tool["arguments"])
             cost = response.get("cost_kopecks", 0)
+            if self.financial is not None:
+                self.financial.settle(project_id, job["job_id"], cost)
             done = self.runtime.finish(project_id, job["job_id"], actor=agent_id,
                                        result=result, cost_kopecks=cost)
             if self.supervisor is not None:
