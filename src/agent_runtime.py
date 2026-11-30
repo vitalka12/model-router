@@ -73,6 +73,13 @@ class AgentRuntime:
                 max_attempts INTEGER NOT NULL, deadline INTEGER, result TEXT, error TEXT,
                 cost_kopecks INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT""")
+            c.execute("""CREATE TABLE IF NOT EXISTS memory(
+                memory_id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL,
+                scope_key TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT""")
+            c.execute("""CREATE TABLE IF NOT EXISTS messages(
+                message_id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL,
+                sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL,
+                created_at INTEGER NOT NULL) STRICT""")
             c.execute("""CREATE TABLE IF NOT EXISTS actions(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL,
                 actor TEXT NOT NULL, action TEXT NOT NULL, job_id TEXT,
@@ -385,6 +392,49 @@ class AgentRuntime:
             ).rowcount
             self._audit(c, project_id, "system", "job_recover", None, str(changed), now)
         return changed
+
+    def remember(self, project_id, scope_key, content):
+        project_id = _id(project_id, "project")
+        if not isinstance(scope_key, str) or not scope_key or len(scope_key) > 128:
+            raise RuntimeError_("invalid memory scope")
+        if not isinstance(content, str) or not content.strip() or len(content) > 8192:
+            raise RuntimeError_("invalid memory content")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("INSERT INTO memory(project_id,scope_key,content,created_at) VALUES(?,?,?,?)",
+                      (project_id, scope_key, content, self._clock()))
+        return True
+
+    def recall(self, project_id, scope_key, *, limit=20):
+        project_id = _id(project_id, "project")
+        with closing(self._db()) as c:
+            rows = c.execute("""SELECT scope_key,content,created_at FROM memory
+                WHERE project_id=? AND scope_key IN (?, 'project')
+                ORDER BY memory_id DESC LIMIT ?""", (project_id, scope_key, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def send_message(self, project_id, sender, recipient, body):
+        project_id, sender, recipient = _id(project_id, "project"), _id(sender, "sender"), _id(recipient, "recipient")
+        if not isinstance(body, str) or not body.strip() or len(body) > 8192:
+            raise RuntimeError_("invalid message")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("INSERT INTO messages(project_id,sender,recipient,body,created_at) VALUES(?,?,?,?,?)",
+                      (project_id, sender, recipient, body, self._clock()))
+        return True
+
+    def list_messages(self, project_id, agent_id=None, *, limit=100):
+        project_id = _id(project_id, "project")
+        with closing(self._db()) as c:
+            if agent_id is None:
+                rows = c.execute("SELECT * FROM messages WHERE project_id=? ORDER BY message_id DESC LIMIT ?",
+                                 (project_id, limit)).fetchall()
+            else:
+                agent_id = _id(agent_id, "agent")
+                rows = c.execute("""SELECT * FROM messages WHERE project_id=?
+                    AND (sender=? OR recipient=?) ORDER BY message_id DESC LIMIT ?""",
+                    (project_id, agent_id, agent_id, limit)).fetchall()
+        return [dict(row) for row in rows]
 
     def actions(self, project_id, limit=100):
         project_id = _id(project_id, "project")

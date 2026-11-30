@@ -776,3 +776,9 @@ Agent Executor теперь выполняет цикл model → tool → resul
 Добавлены настраиваемые лимиты агента: max_steps, max_tool_calls, max_seconds, max_tokens. Executor применяет их до шага, по времени, накопленным токенам и вызовам инструментов; превышение останавливает задачу. Добавлен `AgentRuntime.update_agent` с проверкой parent subset и бюджета; панель `/activity/employees` получила форму редактирования моделей, инструментов, бюджета и лимитов. Все изменения выполняются серверно через `employees.update`.
 
 Проверки: runtime 5/5, Anna 3/3, executor 3/3, executor-finance 3/3, employee 2/2, panel auth 23/23.
+
+## 30.11.2026 — память и чаты сотрудников
+
+В Agent Runtime добавлены project-scoped таблицы memory и messages. `remember`/`recall` изолируют память сотрудника (`agent:<id>`) и общую память проекта; `send_message`/`list_messages` поддерживают личные и групповые сообщения в рамках проекта. Чужие проекты возвращают пустые выборки.
+
+Проверки: `tests.test_agent_memory_chat` 2/2.
