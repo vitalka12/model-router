@@ -1,14 +1,17 @@
-"""Universal gateway service: isolation, idempotency, budget, delegation."""
+"""Universal gateway service over Agent Runtime: isolation, lease, idempotency."""
 
+from contextlib import closing
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
+from src.agent_runtime import AgentRuntime
 from src.database import DatabaseManager
 from src.finance import FinanceController
-from src.integration_gateway import GatewayDenied, IntegrationGateway, sign
+from src.integration_gateway import GatewayDenied, GatewayError, IntegrationGateway, sign
 from src.integration_service import GatewayService
 from src.integration_transport import IntegrationEndpoint, canonical_body
 from src.provider_catalog import ProviderCatalog
@@ -23,7 +26,6 @@ class GatewayServiceTests(unittest.TestCase):
         self.db = DatabaseManager(str(self.root / "router.sqlite3"))
         self.db.initialize(110000)
         self.finance = FinanceController(self.db, 110000)
-        self.finance.set_paid_requests(True, self.finance.paid_requests_state()["revision"])
         self.catalog = ProviderCatalog(self.db)
         self.catalog.add_provider("provider", "Provider", "builtin")
         self.catalog.update_provider("provider", name="Provider", protocol="builtin",
@@ -47,10 +49,13 @@ class GatewayServiceTests(unittest.TestCase):
             budget_kopecks=1000, memory_scope="cliner24:shared")
         self.gateway.register(
             "other", "Other", "other-secret-" + "y" * 32,
-            scopes=("task.create", "task.read", "task.claim", "task.result"),
+            scopes=("task.create", "task.read", "task.claim", "task.result",
+                    "employee.manage"),
             budget_kopecks=100, memory_scope="other:private")
+        self.runtime = AgentRuntime(self.root / "agents")
+        self.runtime.initialize()
         self.service = GatewayService(
-            self.gateway, catalog=self.catalog,
+            self.gateway, runtime=self.runtime, catalog=self.catalog,
             router=TaskRouter(None, self.finance))
         self.endpoint = IntegrationEndpoint(self.gateway)
         self.service.register(self.endpoint)
@@ -70,15 +75,30 @@ class GatewayServiceTests(unittest.TestCase):
             "body_sha256": digest, "signature": signature,
         })["result"]
 
+    def employee(self, project="cliner24", secret=None, **overrides):
+        body = {"agent_id": "anna", "role": "Главный ИИ-диспетчер",
+                "models": ["m1"], "tools": ["crm"],
+                "scopes": ["job.submit", "job.delegate", "memory.read.own"],
+                "budget_kopecks": 100, **overrides}
+        return self.call("/v1/employees", body, project=project, secret=secret)
+
     def create(self, **overrides):
-        body = {"agent_id": "anna", "goal": "prepare crm report",
-                "max_cost_kopecks": 20, **overrides}
+        body = {"agent_id": "anna", "goal": "prepare crm report", **overrides}
         return self.call("/v1/tasks", body)["task"]
+
+    def claim(self, **overrides):
+        body = {"agent_id": "anna", **overrides}
+        return self.call("/v1/tasks/claim", body)
+
+    def expire_job(self, job_id):
+        with closing(sqlite3.connect(self.runtime.path)) as connection, connection:
+            connection.execute("UPDATE jobs SET lease_until=0 WHERE job_id=?", (job_id,))
 
     def test_01_status_catalog_estimate(self):
         status = self.call("/v1/status", {})
         self.assertEqual(status["project_id"], "cliner24")
         self.assertEqual(status["budget"]["remaining_kopecks"], 1000)
+        self.assertFalse(status["paid_execution"])
         catalog = self.call("/v1/catalog", {})
         self.assertEqual(catalog["models"][0]["model_id"], "m1")
         estimate = self.call("/v1/route/estimate", {
@@ -88,9 +108,11 @@ class GatewayServiceTests(unittest.TestCase):
         self.assertFalse(estimate["execution_allowed"])
 
     def test_02_create_status_and_isolation(self):
+        self.employee()
         task = self.create()
         self.assertEqual(task["status"], "queued")
         self.assertEqual(task["agent_id"], "anna")
+        self.assertEqual(task["cost_kopecks"], 0)
         seen = self.call("/v1/tasks/status", {"task_id": task["task_id"]})
         self.assertEqual(seen["task"]["task_id"], task["task_id"])
         with self.assertRaises(GatewayDenied):
@@ -99,79 +121,139 @@ class GatewayServiceTests(unittest.TestCase):
         listed = self.call("/v1/tasks/list", {})
         self.assertEqual(len(listed["tasks"]), 1)
 
-    def test_03_idempotency(self):
+    def test_03_unknown_employee_and_paid_task_are_denied(self):
+        with self.assertRaises(GatewayDenied):
+            self.create()
+        self.employee()
+        with self.assertRaises(GatewayDenied):
+            self.create(agent_id="ghost")
+        with self.assertRaises(GatewayDenied):
+            self.create(max_cost_kopecks=20)
+
+    def test_04_idempotency(self):
+        self.employee()
         body = {"agent_id": "anna", "goal": "once", "idempotency_key": "key-1"}
         first = self.call("/v1/tasks", body)
         second = self.call("/v1/tasks", body)
         self.assertEqual(first["task"]["task_id"], second["task"]["task_id"])
+        jobs = [job for job in self.runtime.list_jobs("cliner24")
+                if job["source"] == "gateway"]
+        self.assertEqual(len(jobs), 1)
         with self.assertRaises(GatewayDenied):
             self.call("/v1/tasks", {**body, "goal": "different"})
 
-    def test_04_claim_complete_budget(self):
-        task = self.create(max_cost_kopecks=20)
-        claimed = self.call("/v1/tasks/claim", {"agent_id": "anna"})["task"]
-        self.assertEqual(claimed["task_id"], task["task_id"])
-        self.assertEqual(self.gateway.budget_status("cliner24")["remaining_kopecks"], 980)
+    def test_05_claim_result_and_lease_token(self):
+        self.employee()
+        task = self.create()
+        claimed = self.claim()
+        self.assertEqual(claimed["task"]["task_id"], task["task_id"])
+        self.assertEqual(claimed["task"]["status"], "claimed")
+        token = claimed["lease_token"]
+        self.assertGreaterEqual(token, 1)
         done = self.call("/v1/tasks/result", {
             "task_id": task["task_id"], "status": "done",
-            "result": {"text": "ok"}, "cost_kopecks": 7})["task"]
+            "result": {"text": "ok"}, "lease_token": token})["task"]
         self.assertEqual(done["status"], "done")
-        self.assertEqual(done["cost_kopecks"], 7)
-        self.assertEqual(self.gateway.budget_status("cliner24")["remaining_kopecks"], 993)
+        self.assertEqual(done["cost_kopecks"], 0)
+        job = self.runtime.get_job("cliner24", task["job_id"])
+        self.assertEqual(job["state"], "done")
+        # Repeated result is idempotent and does not change the job.
+        again = self.call("/v1/tasks/result", {
+            "task_id": task["task_id"], "status": "done",
+            "result": {"text": "ok"}, "lease_token": token})["task"]
+        self.assertEqual(again["status"], "done")
+
+    def test_06_client_cannot_set_cost(self):
+        self.employee()
+        task = self.create()
+        token = self.claim()["lease_token"]
+        with self.assertRaises(GatewayError):
+            self.call("/v1/tasks/result", {
+                "task_id": task["task_id"], "status": "done",
+                "cost_kopecks": 7, "lease_token": token})
+        self.assertEqual(self.runtime.get_job("cliner24", task["job_id"])["state"],
+                         "running")
+
+    def test_07_expired_lease_fences_the_old_worker(self):
+        self.employee()
+        task = self.create()
+        first = self.claim()
+        self.expire_job(task["job_id"])
+        second = self.claim()
+        self.assertEqual(second["task"]["task_id"], task["task_id"])
+        self.assertGreater(second["lease_token"], first["lease_token"])
         with self.assertRaises(GatewayDenied):
             self.call("/v1/tasks/result", {
-                "task_id": task["task_id"], "status": "done"})
+                "task_id": task["task_id"], "status": "done",
+                "lease_token": first["lease_token"]})
+        done = self.call("/v1/tasks/result", {
+            "task_id": task["task_id"], "status": "done",
+            "lease_token": second["lease_token"]})["task"]
+        self.assertEqual(done["status"], "done")
 
-    def test_09_expired_lease_is_recovered_without_double_reserve(self):
-        import sqlite3
-        from contextlib import closing
-        task = self.create(max_cost_kopecks=20)
-        first = self.call("/v1/tasks/claim", {"agent_id": "anna"})["task"]
-        self.assertEqual(first["task_id"], task["task_id"])
-        self.assertEqual(self.gateway.budget_status("cliner24")["remaining_kopecks"], 980)
-        with closing(sqlite3.connect(self.service.path)) as connection, connection:
-            connection.execute("UPDATE tasks SET lease_until=0 WHERE task_id=?",
-                               (task["task_id"],))
-        again = self.call("/v1/tasks/claim", {"agent_id": "anna"})["task"]
-        self.assertEqual(again["task_id"], task["task_id"])
-        self.assertEqual(self.gateway.budget_status("cliner24")["remaining_kopecks"], 980)
-        self.call("/v1/tasks/result", {"task_id": task["task_id"],
-                                       "status": "done", "cost_kopecks": 5})
-        self.assertEqual(self.gateway.budget_status("cliner24")["remaining_kopecks"], 995)
+    def test_08_recover_requeues_only_expired_gateway_leases(self):
+        self.employee()
+        task = self.create()
+        claimed = self.claim()
+        self.assertEqual(self.claim()["task"], None)
+        self.expire_job(task["job_id"])
+        recovered = self.runtime.recover("cliner24", older_than=0, source="gateway")
+        self.assertEqual(recovered, 1)
+        job = self.runtime.get_job("cliner24", task["job_id"])
+        self.assertEqual(job["state"], "queued")
+        again = self.claim()
+        self.assertEqual(again["task"]["task_id"], task["task_id"])
+        self.assertGreater(again["lease_token"], claimed["lease_token"])
 
-    def test_05_delegation_and_analytics(self):
+    def test_09_delegation_and_analytics(self):
+        self.employee()
+        self.employee(agent_id="worker", parent_id="anna", role="Исполнитель",
+                      models=["m1"], tools=[], scopes=["job.submit"],
+                      budget_kopecks=50)
         parent = self.create()
         child = self.call("/v1/tasks/delegate", {
             "parent_task_id": parent["task_id"], "agent_id": "worker",
-            "goal": "crm check", "max_cost_kopecks": 5})["task"]
+            "goal": "crm check"})["task"]
         self.assertEqual(child["parent_task_id"], parent["task_id"])
         analytics = self.call("/v1/analytics", {})
         self.assertEqual(analytics["total"]["count"], 2)
+        self.assertEqual(analytics["total"]["cost_kopecks"], 0)
+        with self.assertRaises(GatewayDenied):
+            self.call("/v1/tasks/delegate", {
+                "parent_task_id": parent["task_id"], "agent_id": "anna2",
+                "goal": "unknown"})
 
-    def test_06_employees_hierarchy_and_revoke(self):
-        anna = self.call("/v1/employees", {
-            "agent_id": "anna", "role": "director", "models": ["m1"],
-            "tools": ["crm"], "scopes": ["task.claim"], "budget_kopecks": 100})
+    def test_10_employees_hierarchy_and_revoke(self):
+        anna = self.employee()
         self.assertEqual(anna["employee"]["agent_id"], "anna")
-        child = self.call("/v1/employees", {
-            "agent_id": "worker", "parent_id": "anna", "role": "agent",
-            "models": ["m1"], "tools": [], "scopes": [], "budget_kopecks": 50})
+        child = self.employee(agent_id="worker", parent_id="anna", role="Исполнитель",
+                              models=["m1"], tools=[], scopes=["job.submit"],
+                              budget_kopecks=50)
         self.assertEqual(child["employee"]["parent_id"], "anna")
         with self.assertRaises(GatewayDenied):
             self.call("/v1/employees", {
                 "agent_id": "too-big", "parent_id": "anna", "role": "agent",
                 "models": ["other"], "budget_kopecks": 10})
+        with self.assertRaises(GatewayDenied):
+            self.call("/v1/employees", {
+                "agent_id": "scope-big", "parent_id": "anna", "role": "agent",
+                "models": ["m1"], "scopes": ["chat.send.project"], "budget_kopecks": 10})
         self.call("/v1/employees/revoke", {"agent_id": "worker"})
         with self.assertRaises(GatewayDenied):
             self.call("/v1/tasks", {"agent_id": "worker", "goal": "blocked"})
         listed = self.call("/v1/employees/list", {})
         self.assertEqual(len(listed["employees"]), 2)
 
-    def test_08_loopback_http_round_trip(self):
+    def test_11_gateway_scope_cannot_be_an_employee_scope(self):
+        with self.assertRaises(GatewayError):
+            self.employee(scopes=["task.claim"])
+
+    def test_12_loopback_http_round_trip(self):
         import threading
         from clients.integration_client import HTTPTransport, IntegrationClient
         from src.integration_transport import serve_http
 
+        self.employee()
         server = serve_http(self.endpoint, port=0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -192,13 +274,35 @@ class GatewayServiceTests(unittest.TestCase):
             server.server_close()
             thread.join(5)
 
-    def test_07_missing_scope_is_denied(self):
+    def test_13_missing_scope_is_denied(self):
         with self.assertRaises(GatewayDenied):
-            self.call("/v1/employees", {"agent_id": "anna", "role": "director"},
+            self.call("/v1/analytics", {},
                       project="other", secret="other-secret-" + "y" * 32)
         with self.assertRaises(GatewayDenied):
             self.call("/v1/tasks/delegate", {"parent_task_id": "x", "agent_id": "anna", "goal": "x"},
                       project="other", secret="other-secret-" + "y" * 32)
+
+    def test_14_replay_and_project_substitution_are_denied(self):
+        body = {"agent_id": "anna", "goal": "replay"}
+        _data, digest = canonical_body(body)
+        timestamp = int(time.time())
+        nonce = "a" * 32
+        envelope = {
+            "version": 1, "project_id": "cliner24", "method": "POST",
+            "path": "/v1/tasks", "timestamp": timestamp, "nonce": nonce,
+            "body": body, "body_sha256": digest,
+            "signature": sign(self.secret, project_id="cliner24", method="POST",
+                              path="/v1/tasks", timestamp=timestamp, nonce=nonce,
+                              body_sha256=digest),
+        }
+        self.employee()
+        self.endpoint.handle(envelope)
+        with self.assertRaises(GatewayDenied):
+            self.endpoint.handle(envelope)
+        # A signature for cliner24 cannot be replayed under another project.
+        envelope = {**envelope, "project_id": "other", "nonce": "b" * 32}
+        with self.assertRaises(GatewayDenied):
+            self.endpoint.handle(envelope)
 
 
 if __name__ == "__main__":

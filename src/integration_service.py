@@ -1,11 +1,13 @@
-"""Universal project-facing gateway service.
+"""Project-facing gateway service over the shared Agent Runtime.
 
-The service exposes only project-scoped control-plane records. It never opens
-the calling project's database and never executes provider requests. A trusted
-worker claims tasks, executes its own tools and returns a result.
+There is one execution system: every external task becomes an Agent Runtime
+job. This module only keeps the external link (task id, idempotency, routing
+metadata, lease fencing) and never stores a second job/employee/budget ledger.
 
-This is an additive layer over IntegrationGateway: authentication, replay
-protection and project budgets stay there.
+A trusted worker of the calling project claims a zero-cost job, runs its own
+allowlisted tools and returns the result. Model execution stays inside the
+router's AgentExecutor/FinanceController chain; paid external tasks are not
+enabled here.
 """
 
 from __future__ import annotations
@@ -18,18 +20,18 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from src.agent_permissions import PermissionDenied as AgentPermissionDenied
 from src.agent_permissions import SCOPES as AGENT_SCOPES
+from src.agent_runtime import AgentRuntime, RuntimeError_
 from src.classifier import TaskClassifier
-from src.integration_gateway import (
-    GatewayDenied, GatewayError, IntegrationGateway, SCOPES as GATEWAY_SCOPES,
-    _identifier,
-)
+from src.integration_gateway import GatewayDenied, GatewayError, SCOPES as GATEWAY_SCOPES
 
 DB_NAME = "model-router-gateway-service.sqlite3"
-SERVICE_VERSION = 1
+SERVICE_VERSION = 2
 MAX_TEXT = 8192
 MAX_RESULT = 32768
 LEASE_SECONDS = 300
+STATUSES = {"queued", "claimed", "waiting", "done", "failed", "cancelled"}
 
 
 def _text(value, name, maximum=MAX_TEXT):
@@ -52,6 +54,11 @@ def _integer(value, name, low=0, high=2**63 - 1):
     return value
 
 
+def _identifier(value, name):
+    from src.integration_gateway import _identifier as validate
+    return validate(value, name)
+
+
 def _list(value, name, maximum=128):
     if value is None:
         return ()
@@ -72,10 +79,11 @@ def _safe_result(value):
 
 
 class GatewayService:
-    def __init__(self, gateway, *, catalog=None, router=None, clock=None):
-        if not isinstance(gateway, IntegrationGateway):
-            raise GatewayError("gateway required")
+    def __init__(self, gateway, *, runtime, catalog=None, router=None, clock=None):
+        if runtime is None:
+            raise GatewayError("agent runtime required")
         self.gateway = gateway
+        self.runtime = runtime
         self.catalog = catalog
         self.router = router
         self.path = gateway.directory / DB_NAME
@@ -87,50 +95,25 @@ class GatewayService:
         with closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                """CREATE TABLE IF NOT EXISTS tasks(
+                """CREATE TABLE IF NOT EXISTS task_links(
                     task_id TEXT PRIMARY KEY NOT NULL,
                     project_id TEXT NOT NULL,
+                    job_id TEXT NOT NULL UNIQUE,
                     external_id TEXT,
                     agent_id TEXT NOT NULL,
-                    parent_task_id TEXT,
                     goal TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN
-                        ('queued','claimed','done','failed','cancelled')),
                     priority INTEGER NOT NULL,
+                    parent_task_id TEXT,
                     max_cost_kopecks INTEGER NOT NULL,
-                    reserved_kopecks INTEGER NOT NULL DEFAULT 0,
-                    cost_kopecks INTEGER NOT NULL DEFAULT 0,
                     routing_json TEXT,
-                    result_json TEXT,
-                    error TEXT,
-                    claimed_at INTEGER,
-                    lease_until INTEGER,
+                    request_json TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 )"""
             )
-            task_columns = {row[1] for row in connection.execute(
-                "PRAGMA table_info(tasks)")}
-            for column in ("claimed_at", "lease_until"):
-                if column not in task_columns:
-                    connection.execute(
-                        f"ALTER TABLE tasks ADD COLUMN {column} INTEGER")
             connection.execute(
-                """CREATE TABLE IF NOT EXISTS employees(
-                    project_id TEXT NOT NULL,
-                    agent_id TEXT NOT NULL,
-                    parent_id TEXT,
-                    role TEXT NOT NULL,
-                    models_json TEXT NOT NULL,
-                    tools_json TEXT NOT NULL,
-                    scopes_json TEXT NOT NULL,
-                    budget_kopecks INTEGER NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('active','disabled')),
-                    expires_at INTEGER,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY(project_id, agent_id)
-                )"""
+                """CREATE INDEX IF NOT EXISTS task_links_project
+                   ON task_links(project_id, created_at)"""
             )
             connection.execute(
                 """CREATE TABLE IF NOT EXISTS idempotency(
@@ -169,32 +152,67 @@ class GatewayService:
              (detail or "")[:500], self._clock()),
         )
 
-    @staticmethod
-    def _task(row):
-        if row is None:
-            return None
-        item = dict(row)
-        for field in ("routing_json", "result_json"):
-            if item.get(field):
-                try:
-                    item[field[:-5]] = json.loads(item[field])
-                except ValueError:
-                    item[field[:-5]] = None
-            item.pop(field, None)
-        return item
+    def _link(self, connection, project_id, task_id):
+        return connection.execute(
+            "SELECT * FROM task_links WHERE project_id=? AND task_id=?",
+            (project_id, task_id)).fetchone()
+
+    def _job(self, link):
+        try:
+            return self._ensure_job(link)
+        except RuntimeError_:
+            raise GatewayDenied("task job unavailable") from None
+
+    def _task(self, link, job=None):
+        job = job or self._job(link)
+        state = {"running": "claimed"}.get(job["state"], job["state"])
+        result = None
+        if job["result"]:
+            try:
+                result = json.loads(job["result"])
+            except ValueError:
+                result = None
+        routing = None
+        if link["routing_json"]:
+            try:
+                routing = json.loads(link["routing_json"])
+            except ValueError:
+                routing = None
+        return {
+            "task_id": link["task_id"],
+            "project_id": link["project_id"],
+            "job_id": link["job_id"],
+            "external_id": link["external_id"],
+            "agent_id": job["agent_id"],
+            "parent_task_id": link["parent_task_id"],
+            "goal": job["goal"],
+            "status": state,
+            "priority": job["priority"],
+            "attempts": job["attempts"],
+            "max_cost_kopecks": link["max_cost_kopecks"],
+            "cost_kopecks": job["cost_kopecks"],
+            "result": result,
+            "error": job["error"],
+            "routing": routing,
+            "lease_until": job["lease_until"],
+            "created_at": link["created_at"],
+            "updated_at": job["updated_at"],
+        }
 
     @staticmethod
     def _employee(row):
-        item = dict(row)
-        for field in ("models_json", "tools_json", "scopes_json"):
-            item[field[:-5]] = json.loads(item.pop(field))
-        return item
-
-    @staticmethod
-    def _employee_active_row(row, now):
-        if row["status"] != "active":
-            return False
-        return row["expires_at"] is None or row["expires_at"] > now
+        return {
+            "agent_id": row["agent_id"], "project_id": row["project_id"],
+            "parent_id": row["parent_id"], "role": row["role"],
+            "models": row["models"], "tools": row["tools"],
+            "scopes": row["scopes"], "budget_kopecks": row["budget_kopecks"],
+            "spent_kopecks": row["spent_kopecks"],
+            "status": "active" if row["active"] else "disabled",
+            "temporary": bool(row["temporary"]), "expires_at": row["expires_at"],
+            "max_steps": row["max_steps"], "max_tool_calls": row["max_tool_calls"],
+            "max_seconds": row["max_seconds"], "max_tokens": row["max_tokens"],
+            "depth": row["depth"], "created_at": row["created_at"],
+        }
 
     def _request_hash(self, body):
         encoded = json.dumps(body, sort_keys=True, separators=(",", ":"),
@@ -203,16 +221,17 @@ class GatewayService:
 
     def status(self, principal, body=None):
         project = principal["project_id"]
-        with closing(self._connect()) as connection:
-            counts = {row["status"]: row["count"] for row in connection.execute(
-                "SELECT status,COUNT(*) AS count FROM tasks WHERE project_id=? "
-                "GROUP BY status", (project,))}
-            employees = connection.execute(
-                "SELECT COUNT(*) FROM employees WHERE project_id=?", (project,)
-            ).fetchone()[0]
+        jobs = self.runtime.list_jobs(project, limit=1000)
+        counts = {}
+        for job in jobs:
+            if job.get("source") != "gateway":
+                continue
+            state = {"running": "claimed"}.get(job["state"], job["state"])
+            counts[state] = counts.get(state, 0) + 1
         return {"service_version": SERVICE_VERSION, "project_id": project,
-                "tasks": counts, "employees": employees,
+                "tasks": counts, "employees": len(self.runtime.list_agents(project)),
                 "budget": self.gateway.budget_status(project),
+                "paid_execution": False,
                 "scopes": sorted(principal["scopes"])}
 
     def catalog_view(self, principal, body=None):
@@ -246,7 +265,7 @@ class GatewayService:
                   "complexity_level": body.get("complexity_level")
                   or classification["complexity_level"],
                   "classification": classification,
-                  "execution_allowed": False}
+                  "execution_allowed": False, "paid_execution": False}
         if self.catalog is None or self.router is None:
             return {**result, "reason": "routing_unavailable"}
         tokens = body.get("tokens")
@@ -275,15 +294,16 @@ class GatewayService:
                 "requires_approval": recommendation.get("requires_approval"),
                 "reason": recommendation.get("reason"),
                 "excluded_candidates": recommendation.get("excluded_candidates", []),
-                "execution_allowed": False}
+                "execution_allowed": False, "paid_execution": False}
 
-    def _employee_is_active(self, connection, project_id, agent_id, now):
-        row = connection.execute(
-            "SELECT * FROM employees WHERE project_id=? AND agent_id=?",
-            (project_id, agent_id)).fetchone()
-        if row is None:
-            return None
-        return self._employee_active_row(row, now)
+    def _employee_active(self, project_id, agent_id):
+        try:
+            agent = self.runtime.get_agent(project_id, agent_id)
+        except RuntimeError_:
+            raise GatewayDenied("employee not registered") from None
+        if not agent["active"]:
+            raise GatewayDenied("employee disabled")
+        return agent
 
     def create_employee(self, principal, body):
         if not isinstance(body, dict):
@@ -297,61 +317,54 @@ class GatewayService:
         models = _list(body.get("models"), "models")
         tools = _list(body.get("tools"), "tools")
         scopes = _list(body.get("scopes"), "scopes")
-        for item in models:
-            _identifier(item, "model id")
-        for item in tools:
-            _identifier(item, "tool id")
-        for item in scopes:
-            _identifier(item.replace(".", "_"), "scope")
-            if item not in AGENT_SCOPES | GATEWAY_SCOPES:
-                raise GatewayError("unknown scope")
+        for item in models + tools:
+            _identifier(item, "model or tool id")
+        for scope in scopes:
+            _identifier(scope.replace(".", "_"), "scope")
+            if scope in GATEWAY_SCOPES and scope not in AGENT_SCOPES:
+                raise GatewayError("gateway scope belongs to the project, not an employee")
+            if scope not in AGENT_SCOPES:
+                raise GatewayError("unknown employee scope")
         budget = _integer(body.get("budget_kopecks", 0), "budget")
         expires = body.get("expires_at")
         if expires is not None:
             expires = _integer(expires, "expires at", 1)
         now = self._clock()
-        with closing(self._connect()) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
-            if parent_id is not None:
-                parent = connection.execute(
-                    "SELECT * FROM employees WHERE project_id=? AND agent_id=?",
-                    (project, parent_id)).fetchone()
-                if parent is None or not self._employee_active_row(parent, now):
-                    raise GatewayDenied("parent unavailable")
-                if budget > parent["budget_kopecks"]:
-                    raise GatewayDenied("parent budget exceeded")
-                if not set(models) <= set(json.loads(parent["models_json"])):
-                    raise GatewayDenied("parent models exceeded")
-                if not set(tools) <= set(json.loads(parent["tools_json"])):
-                    raise GatewayDenied("parent tools exceeded")
-                if not set(scopes) <= set(json.loads(parent["scopes_json"])):
-                    raise GatewayDenied("parent scopes exceeded")
-            connection.execute(
-                """INSERT INTO employees(project_id,agent_id,parent_id,role,models_json,
-                     tools_json,scopes_json,budget_kopecks,status,expires_at,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,'active',?,?,?)
-                   ON CONFLICT(project_id,agent_id) DO UPDATE SET
-                     parent_id=excluded.parent_id, role=excluded.role,
-                     models_json=excluded.models_json, tools_json=excluded.tools_json,
-                     scopes_json=excluded.scopes_json,
-                     budget_kopecks=excluded.budget_kopecks, status='active',
-                     expires_at=excluded.expires_at, updated_at=excluded.updated_at""",
-                (project, agent_id, parent_id, role, json.dumps(list(models)),
-                 json.dumps(list(tools)), json.dumps(list(scopes)), budget,
-                 expires, now, now),
-            )
-            self._audit(connection, project, "employee_upsert", agent_id)
-            row = connection.execute(
-                "SELECT * FROM employees WHERE project_id=? AND agent_id=?",
-                (project, agent_id)).fetchone()
-        return {"employee": self._employee(row), "created": True}
+        existing = None
+        try:
+            existing = self.runtime.get_agent(project, agent_id)
+        except RuntimeError_:
+            pass
+        try:
+            if existing is None:
+                ttl = None
+                if expires is not None:
+                    ttl = max(30, min(86400, expires - now))
+                agent = self.runtime.register_agent(
+                    agent_id, project, role, actor="owner", parent_id=parent_id,
+                    models=models, tools=tools, budget_kopecks=budget,
+                    temporary=expires is not None, ttl_seconds=ttl, scopes=list(scopes))
+                created = True
+            else:
+                if existing["role"] != role or existing["parent_id"] != parent_id:
+                    raise GatewayDenied("employee identity is immutable")
+                if scopes and not set(scopes) <= set(existing["scopes"]):
+                    raise GatewayDenied("employee scopes cannot be widened here")
+                agent = self.runtime.update_agent(
+                    project, agent_id, models=models, tools=tools,
+                    budget_kopecks=budget, scopes=list(scopes) if scopes else None)
+                self.runtime.set_status(project, agent_id, True)
+                agent = self.runtime.get_agent(project, agent_id)
+                created = False
+        except GatewayDenied:
+            raise
+        except (RuntimeError_, AgentPermissionDenied) as error:
+            raise GatewayDenied(str(error) or "employee rejected") from None
+        return {"employee": self._employee(agent), "created": created}
 
     def list_employees(self, principal, body=None):
         project = principal["project_id"]
-        with closing(self._connect()) as connection:
-            rows = connection.execute(
-                "SELECT * FROM employees WHERE project_id=? ORDER BY agent_id",
-                (project,)).fetchall()
+        rows = self.runtime.list_agents(project)
         return {"employees": [self._employee(row) for row in rows]}
 
     def revoke_employee(self, principal, body):
@@ -359,19 +372,17 @@ class GatewayService:
             raise GatewayError("invalid body")
         project = principal["project_id"]
         agent_id = _identifier(body.get("agent_id"), "agent id")
+        try:
+            self.runtime.set_status(project, agent_id, False)
+        except RuntimeError_:
+            raise GatewayDenied("employee not found") from None
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            changed = connection.execute(
-                "UPDATE employees SET status='disabled',updated_at=? "
-                "WHERE project_id=? AND agent_id=?",
-                (self._clock(), project, agent_id)).rowcount
-            if changed != 1:
-                raise GatewayDenied("employee not found")
             self._audit(connection, project, "employee_revoke", agent_id)
         return {"agent_id": agent_id, "disabled": True}
 
     def _routing(self, body):
-        if self.router is None or self.catalog is None:
+        if self.router is None:
             return None
         tokens = body.get("tokens")
         if tokens is None:
@@ -392,6 +403,21 @@ class GatewayService:
             "estimated_cost_kopecks", "max_cost_kopecks", "requires_approval",
             "reason", "excluded_candidates")}
 
+    def _ensure_job(self, link):
+        try:
+            return self.runtime.get_job(link["project_id"], link["job_id"])
+        except RuntimeError_:
+            request = json.loads(link["request_json"])
+            try:
+                return self.runtime.submit(
+                    link["project_id"], request["agent_id"], request["goal"],
+                    priority=request["priority"], parent_job=request["parent_job"],
+                    max_attempts=1, source="gateway", job_id=link["job_id"])
+            except RuntimeError_ as error:
+                if "exists" in str(error):
+                    return self.runtime.get_job(link["project_id"], link["job_id"])
+                raise
+
     def create_task(self, principal, body):
         if not isinstance(body, dict):
             raise GatewayError("invalid body")
@@ -404,12 +430,25 @@ class GatewayService:
         if parent is not None:
             parent = _identifier(parent, "parent task id")
         max_cost = _integer(body.get("max_cost_kopecks", 0), "max cost")
+        if max_cost != 0:
+            raise GatewayDenied("paid execution is not enabled")
         idem = body.get("idempotency_key")
         idem_key = _text(idem, "idempotency key", 128) if idem is not None else None
         digest = self._request_hash(body)
+        self._employee_active(project, agent_id)
         routing = self._routing({**body, "goal": goal})
         now = self._clock()
-        task_id = "gw-" + uuid4().hex
+        task_id = "task-" + uuid4().hex
+        job_id = "gwjob-" + uuid4().hex
+        parent_job = None
+        if parent is not None:
+            parent_link = self._link_or_none(project, parent)
+            if parent_link is None:
+                raise GatewayDenied("parent task not found")
+            parent_job = parent_link["job_id"]
+        request = json.dumps({"agent_id": agent_id, "goal": goal,
+                              "priority": priority, "parent_job": parent_job},
+                             ensure_ascii=False, sort_keys=True)
         try:
             with closing(self._connect()) as connection, connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -422,30 +461,27 @@ class GatewayService:
                         if saved["path"] != "/v1/tasks" or saved["request_hash"] != digest:
                             raise GatewayDenied("idempotency conflict")
                         return json.loads(saved["response_json"])
-                employee = connection.execute(
-                    "SELECT * FROM employees WHERE project_id=? AND agent_id=?",
-                    (project, agent_id)).fetchone()
-                if employee is not None and not self._employee_active_row(employee, now):
-                    raise GatewayDenied("employee disabled")
-                if parent is not None:
-                    parent_row = connection.execute(
-                        "SELECT project_id FROM tasks WHERE task_id=? AND project_id=?",
-                        (parent, project)).fetchone()
-                    if parent_row is None:
-                        raise GatewayDenied("parent task not found")
                 connection.execute(
-                    """INSERT INTO tasks(task_id,project_id,external_id,agent_id,
-                         parent_task_id,goal,status,priority,max_cost_kopecks,
-                         routing_json,created_at,updated_at)
-                       VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?)""",
-                    (task_id, project, external_id, agent_id, parent, goal, priority,
-                     max_cost, json.dumps(routing, ensure_ascii=False)
-                     if routing else None, now, now),
+                    """INSERT INTO task_links(task_id,project_id,job_id,external_id,
+                         agent_id,goal,priority,parent_task_id,max_cost_kopecks,
+                         routing_json,request_json,created_at,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (task_id, project, job_id, external_id, agent_id, goal, priority,
+                     parent, max_cost,
+                     json.dumps(routing, ensure_ascii=False) if routing else None,
+                     request, now, now),
                 )
+                try:
+                    self.runtime.submit(
+                        project, agent_id, goal, priority=priority, parent_job=parent_job,
+                        max_attempts=1, source="gateway", job_id=job_id)
+                except RuntimeError_ as error:
+                    connection.rollback()
+                    raise GatewayDenied("task submit denied: " + str(error)) from None
                 self._audit(connection, project, "task_create", task_id, agent_id)
-                row = connection.execute(
-                    "SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-                response = {"task": self._task(row), "idempotency_key": idem_key}
+                link = self._link(connection, project, task_id)
+                response = {"task": self._task(link), "idempotency_key": idem_key,
+                            "paid_execution": False}
                 if idem_key is not None:
                     connection.execute(
                         "INSERT INTO idempotency(project_id,idempotency_key,path,"
@@ -468,71 +504,66 @@ class GatewayService:
                 raise GatewayDenied("idempotency conflict") from None
             return json.loads(saved["response_json"])
 
+    def _link_or_none(self, project_id, task_id):
+        with closing(self._connect()) as connection:
+            return self._link(connection, project_id, task_id)
+
     def task_status(self, principal, body):
         task_id = _identifier((body or {}).get("task_id"), "task id")
-        project = principal["project_id"]
-        with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT * FROM tasks WHERE task_id=? AND project_id=?",
-                (task_id, project)).fetchone()
-        if row is None:
+        link = self._link_or_none(principal["project_id"], task_id)
+        if link is None:
             raise GatewayDenied("task not found")
-        return {"task": self._task(row)}
+        return {"task": self._task(link)}
 
     def list_tasks(self, principal, body=None):
         project = principal["project_id"]
         body = body or {}
         status = body.get("status")
-        if status is not None and status not in {
-                "queued", "claimed", "done", "failed", "cancelled"}:
+        if status is not None and status not in STATUSES:
             raise GatewayError("invalid status")
         with closing(self._connect()) as connection:
-            if status is None:
-                rows = connection.execute(
-                    "SELECT * FROM tasks WHERE project_id=? ORDER BY created_at LIMIT 100",
-                    (project,)).fetchall()
-            else:
-                rows = connection.execute(
-                    "SELECT * FROM tasks WHERE project_id=? AND status=? "
-                    "ORDER BY created_at LIMIT 100", (project, status)).fetchall()
-        return {"tasks": [self._task(row) for row in rows]}
+            rows = connection.execute(
+                "SELECT * FROM task_links WHERE project_id=? "
+                "ORDER BY created_at LIMIT 100", (project,)).fetchall()
+        tasks = []
+        for link in rows:
+            try:
+                task = self._task(link)
+            except GatewayDenied:
+                continue
+            if status is None or task["status"] == status:
+                tasks.append(task)
+        return {"tasks": tasks}
 
     def claim_task(self, principal, body):
         if not isinstance(body, dict):
             raise GatewayError("invalid body")
         project = principal["project_id"]
         agent_id = _identifier(body.get("agent_id"), "agent id")
-        now = self._clock()
+        self._employee_active(project, agent_id)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            employee = connection.execute(
-                "SELECT * FROM employees WHERE project_id=? AND agent_id=?",
-                (project, agent_id)).fetchone()
-            if employee is not None and not self._employee_active_row(employee, now):
-                raise GatewayDenied("employee disabled")
-            row = connection.execute(
-                "SELECT * FROM tasks WHERE project_id=? AND agent_id=? AND "
-                "(status='queued' OR (status='claimed' AND lease_until IS NOT NULL "
-                "AND lease_until<=?)) ORDER BY priority DESC, created_at LIMIT 1",
-                (project, agent_id, now)).fetchone()
-            if row is None:
+            # Fencing: only jobs whose lease has expired are returned to the
+            # queue. A live worker keeps its lease and its result token.
+            self.runtime.recover(project, older_than=0, source="gateway")
+            try:
+                job = self.runtime.claim(
+                    project, agent_id, source="gateway", lease_seconds=LEASE_SECONDS)
+            except RuntimeError_:
+                raise GatewayDenied("employee unavailable") from None
+            if job is None:
                 return {"task": None}
-            if row["reserved_kopecks"] == 0 and row["max_cost_kopecks"] > 0:
-                self.gateway.reserve_budget(project, row["max_cost_kopecks"])
-            changed = connection.execute(
-                "UPDATE tasks SET status='claimed',reserved_kopecks=?,claimed_at=?,"
-                "lease_until=?,updated_at=? WHERE task_id=? AND "
-                "(status='queued' OR (status='claimed' AND lease_until<=?))",
-                (row["max_cost_kopecks"], now, now + LEASE_SECONDS, now,
-                 row["task_id"], now)).rowcount
-            if changed != 1:
-                if row["reserved_kopecks"] == 0 and row["max_cost_kopecks"] > 0:
-                    self.gateway.release_budget(project, row["max_cost_kopecks"])
+            link = self._link_by_job(connection, project, job["job_id"])
+            if link is None:
+                self.runtime.requeue(project, job["job_id"])
                 return {"task": None}
-            self._audit(connection, project, "task_claim", row["task_id"], agent_id)
-            claimed = connection.execute(
-                "SELECT * FROM tasks WHERE task_id=?", (row["task_id"],)).fetchone()
-        return {"task": self._task(claimed)}
+            self._audit(connection, project, "task_claim", link["task_id"], agent_id)
+            return {"task": self._task(link, job), "lease_token": job["lease_token"]}
+
+    def _link_by_job(self, connection, project_id, job_id):
+        return connection.execute(
+            "SELECT * FROM task_links WHERE project_id=? AND job_id=?",
+            (project_id, job_id)).fetchone()
 
     def complete_task(self, principal, body):
         if not isinstance(body, dict):
@@ -542,54 +573,49 @@ class GatewayService:
         status = body.get("status", "done")
         if status not in {"done", "failed"}:
             raise GatewayError("invalid result status")
-        cost = _integer(body.get("cost_kopecks", 0), "cost")
+        if body.get("cost_kopecks") not in (None, 0):
+            raise GatewayError("cost is assigned by the router, not the client")
+        token = _integer(body.get("lease_token"), "lease token", 1)
         result = _safe_result(body.get("result"))
         error = _optional_text(body.get("error"), "error", 2000)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT * FROM tasks WHERE task_id=? AND project_id=?",
-                (task_id, project)).fetchone()
-            if row is None:
+            link = self._link(connection, project, task_id)
+            if link is None:
                 raise GatewayDenied("task not found")
-            if row["status"] != "claimed":
+            job = self.runtime.get_job(project, link["job_id"])
+            if job["state"] in {"done", "failed", "cancelled"}:
+                return {"task": self._task(link, job)}
+            if job["state"] != "running":
                 raise GatewayDenied("task is not claimed")
-            if cost > row["max_cost_kopecks"]:
-                raise GatewayDenied("cost exceeds maximum")
-            if row["reserved_kopecks"]:
-                self.gateway.release_budget(
-                    project, max(0, row["reserved_kopecks"] - cost))
-            changed = connection.execute(
-                "UPDATE tasks SET status=?,cost_kopecks=?,reserved_kopecks=0,"
-                "result_json=?,error=?,claimed_at=NULL,lease_until=NULL,updated_at=? "
-                "WHERE task_id=? AND status=?",
-                (status, cost, result, error, self._clock(), task_id,
-                 row["status"])).rowcount
-            if changed != 1:
-                raise GatewayDenied("task state changed")
+            try:
+                self.runtime.finish(
+                    project, link["job_id"], actor=link["agent_id"],
+                    result=json.loads(result) if result is not None else None,
+                    error=error, cost_kopecks=0, lease_token=token)
+            except RuntimeError_ as failure:
+                if "stale lease" in str(failure):
+                    raise GatewayDenied("stale lease") from None
+                raise GatewayDenied("result rejected") from None
             self._audit(connection, project, "task_" + status, task_id)
-            finished = connection.execute(
-                "SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-        return {"task": self._task(finished)}
+            job = self.runtime.get_job(project, link["job_id"])
+            return {"task": self._task(link, job)}
 
     def cancel_task(self, principal, body):
         task_id = _identifier((body or {}).get("task_id"), "task id")
         project = principal["project_id"]
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT * FROM tasks WHERE task_id=? AND project_id=?",
-                (task_id, project)).fetchone()
-            if row is None:
+            link = self._link(connection, project, task_id)
+            if link is None:
                 raise GatewayDenied("task not found")
-            if row["status"] not in {"queued", "claimed"}:
+            job = self.runtime.get_job(project, link["job_id"])
+            if job["state"] in {"done", "failed", "cancelled"}:
                 raise GatewayDenied("task already finished")
-            if row["reserved_kopecks"]:
-                self.gateway.release_budget(project, row["reserved_kopecks"])
-            connection.execute(
-                "UPDATE tasks SET status='cancelled',reserved_kopecks=0,"
-                "claimed_at=NULL,lease_until=NULL,updated_at=? WHERE task_id=?",
-                (self._clock(), task_id))
+            try:
+                self.runtime.cancel(project, link["job_id"], actor="owner")
+            except RuntimeError_:
+                raise GatewayDenied("task cannot be cancelled") from None
             self._audit(connection, project, "task_cancel", task_id)
         return {"task_id": task_id, "cancelled": True}
 
@@ -613,17 +639,26 @@ class GatewayService:
     def analytics(self, principal, body=None):
         project = principal["project_id"]
         with closing(self._connect()) as connection:
-            rows = connection.execute(
-                "SELECT agent_id,status,COUNT(*) AS count,"
-                "COALESCE(SUM(cost_kopecks),0) AS cost FROM tasks "
-                "WHERE project_id=? GROUP BY agent_id,status ORDER BY agent_id,status",
-                (project,)).fetchall()
-            total = connection.execute(
-                "SELECT COUNT(*) AS count,COALESCE(SUM(cost_kopecks),0) AS cost "
-                "FROM tasks WHERE project_id=?", (project,)).fetchone()
-        return {"project_id": project, "total": dict(total),
-                "by_agent": [dict(row) for row in rows],
-                "budget": self.gateway.budget_status(project)}
+            links = connection.execute(
+                "SELECT * FROM task_links WHERE project_id=?", (project,)).fetchall()
+        by_agent, total = {}, {"count": 0, "cost_kopecks": 0}
+        for link in links:
+            try:
+                job = self.runtime.get_job(project, link["job_id"])
+            except RuntimeError_:
+                continue
+            bucket = by_agent.setdefault(
+                job["agent_id"], {"agent_id": job["agent_id"], "count": 0,
+                                  "cost_kopecks": 0, "statuses": {}})
+            bucket["count"] += 1
+            bucket["cost_kopecks"] += job["cost_kopecks"]
+            bucket["statuses"][job["state"]] = bucket["statuses"].get(job["state"], 0) + 1
+            total["count"] += 1
+            total["cost_kopecks"] += job["cost_kopecks"]
+        return {"project_id": project, "total": total,
+                "by_agent": sorted(by_agent.values(), key=lambda item: item["agent_id"]),
+                "budget": self.gateway.budget_status(project),
+                "paid_execution": False}
 
     def register(self, endpoint):
         """Register every universal route on an IntegrationEndpoint."""

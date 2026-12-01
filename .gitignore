@@ -64,3 +64,5 @@ requirements_before_stage07.txt
 Thumbs.db
 desktop.ini
 .DS_Store
+
+.codex/

@@ -169,6 +169,14 @@ class AgentRuntime:
                 max_attempts INTEGER NOT NULL, deadline INTEGER, result TEXT, error TEXT,
                 cost_kopecks INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT""")
+            job_columns = {row[1] for row in c.execute("PRAGMA table_info(jobs)")}
+            for column, ddl in (
+                ("source", "TEXT NOT NULL DEFAULT 'internal'"),
+                ("lease_until", "INTEGER"),
+                ("lease_token", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if column not in job_columns:
+                    c.execute(f"ALTER TABLE jobs ADD COLUMN {column} {ddl}")
             c.execute("""CREATE TABLE IF NOT EXISTS memory(
                 memory_id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL,
                 scope_key TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT""")
@@ -361,7 +369,7 @@ class AgentRuntime:
         return True
 
     def submit(self, project_id, agent_id, goal, *, actor=None, priority=0, parent_job=None,
-               max_attempts=2, deadline=None):
+               max_attempts=2, deadline=None, source="internal", job_id=None):
         project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
         if not isinstance(goal, str) or not goal.strip() or len(goal) > 8192:
             raise RuntimeError_("invalid goal")
@@ -369,11 +377,15 @@ class AgentRuntime:
             raise RuntimeError_("invalid priority")
         if type(max_attempts) is not int or not 1 <= max_attempts <= 5:
             raise RuntimeError_("invalid attempts")
+        if source not in {"internal", "gateway"}:
+            raise RuntimeError_("invalid source")
+        if job_id is not None:
+            job_id = _id(job_id, "job")
         agent = self.get_agent(project_id, agent_id)
         if not agent["active"]:
             raise RuntimeError_("agent unavailable")
         now = self._clock()
-        job_id = "job-" + uuid4().hex
+        job_id = job_id or "job-" + uuid4().hex
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
             if actor not in (None, "owner", "system", agent_id):
@@ -394,11 +406,14 @@ class AgentRuntime:
                     current = row["parent_id"] if row else None
                 if parent["agent_id"] not in lineage:
                     raise RuntimeError_("delegation denied")
-            c.execute("""INSERT INTO jobs(job_id,project_id,agent_id,parent_job,goal,state,priority,
-                attempts,max_attempts,deadline,cost_kopecks,created_at,updated_at)
-                VALUES(?,?,?,?,?,'queued',?,0,?,?,0,?,?)""",
-                (job_id, project_id, agent_id, parent_job, goal, priority,
-                 max_attempts, deadline, now, now))
+            try:
+                c.execute("""INSERT INTO jobs(job_id,project_id,agent_id,parent_job,goal,state,
+                    priority,attempts,max_attempts,deadline,cost_kopecks,source,created_at,updated_at)
+                    VALUES(?,?,?,?,?,'queued',?,0,?,?,0,?,?,?)""",
+                    (job_id, project_id, agent_id, parent_job, goal, priority,
+                     max_attempts, deadline, source, now, now))
+            except sqlite3.IntegrityError:
+                raise RuntimeError_("job exists") from None
             self._audit(c, project_id, actor or agent_id, "job_submit", job_id, goal[:120], now)
         return self.get_job(project_id, job_id)
 
@@ -421,8 +436,13 @@ class AgentRuntime:
                                  (project_id, limit)).fetchall()
         return [dict(row) for row in rows]
 
-    def claim(self, project_id, agent_id):
+    def claim(self, project_id, agent_id, *, source=None, lease_seconds=None):
         project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
+        if source is not None and source not in {"internal", "gateway"}:
+            raise RuntimeError_("invalid source")
+        if lease_seconds is not None and (
+                type(lease_seconds) is not int or not 30 <= lease_seconds <= 3600):
+            raise RuntimeError_("invalid lease")
         now = self._clock()
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
@@ -436,19 +456,32 @@ class AgentRuntime:
             setting = c.execute("SELECT value FROM settings WHERE project_id=? AND key='parallel'",
                                 (project_id,)).fetchone()
             parallel = min(self.max_parallel, max(1, int(setting[0]))) if setting else self.max_parallel
-            running = c.execute("SELECT count(*) FROM jobs WHERE project_id=? AND state='running'", (project_id,)).fetchone()[0]
+            running_sql = "SELECT count(*) FROM jobs WHERE project_id=? AND state='running'"
+            running_values = [project_id]
+            if source is not None:
+                running_sql += " AND source=?"
+                running_values.append(source)
+            running = c.execute(running_sql, running_values).fetchone()[0]
             if running >= parallel:
                 return None
-            row = c.execute("""SELECT job_id FROM jobs WHERE project_id=? AND agent_id=? AND state='queued'
-                ORDER BY priority DESC, created_at LIMIT 1""", (project_id, agent_id)).fetchone()
+            queued_sql = """SELECT job_id FROM jobs WHERE project_id=? AND agent_id=? AND state='queued'"""
+            queued_values = [project_id, agent_id]
+            if source is not None:
+                queued_sql += " AND source=?"
+                queued_values.append(source)
+            queued_sql += " ORDER BY priority DESC, created_at LIMIT 1"
+            row = c.execute(queued_sql, queued_values).fetchone()
             if row is None:
                 return None
-            c.execute("UPDATE jobs SET state='running', attempts=attempts+1, updated_at=? WHERE job_id=?",
-                      (now, row[0]))
+            lease_until = now + lease_seconds if lease_seconds is not None else None
+            c.execute("""UPDATE jobs SET state='running', attempts=attempts+1,
+                lease_until=?, lease_token=lease_token+1, updated_at=? WHERE job_id=?""",
+                      (lease_until, now, row[0]))
             self._audit(c, project_id, agent_id, "job_claim", row[0], None, now)
         return self.get_job(project_id, row[0])
 
-    def finish(self, project_id, job_id, *, actor, result=None, error=None, cost_kopecks=0):
+    def finish(self, project_id, job_id, *, actor, result=None, error=None, cost_kopecks=0,
+               lease_token=None):
         project_id, job_id = _id(project_id, "project"), _id(job_id, "job")
         if type(cost_kopecks) is not int or cost_kopecks < 0:
             raise RuntimeError_("invalid cost")
@@ -458,6 +491,8 @@ class AgentRuntime:
             job = c.execute("SELECT * FROM jobs WHERE project_id=? AND job_id=?", (project_id, job_id)).fetchone()
             if job is None or job["state"] != "running":
                 raise RuntimeError_("job not running")
+            if job["lease_until"] is not None and lease_token != job["lease_token"]:
+                raise RuntimeError_("stale lease")
             agent = c.execute("SELECT * FROM agents WHERE project_id=? AND agent_id=?",
                               (project_id, job["agent_id"])).fetchone()
             lineage, current = {job["agent_id"]}, agent["parent_id"]
@@ -474,11 +509,11 @@ class AgentRuntime:
             if error and job["attempts"] < job["max_attempts"]:
                 state = "queued"
             if state == "queued":
-                c.execute("UPDATE jobs SET state='queued', error=?, updated_at=? WHERE job_id=?",
-                          (error[:500], now, job_id))
+                c.execute("""UPDATE jobs SET state='queued', error=?, lease_until=NULL,
+                    updated_at=? WHERE job_id=?""", (error[:500], now, job_id))
             else:
-                c.execute("""UPDATE jobs SET state=?, result=?, error=?, cost_kopecks=?, updated_at=?
-                    WHERE job_id=?""",
+                c.execute("""UPDATE jobs SET state=?, result=?, error=?, cost_kopecks=?,
+                    lease_until=NULL, updated_at=? WHERE job_id=?""",
                     (state, json.dumps(result) if result is not None else None,
                      error[:500] if error else None, cost_kopecks, now, job_id))
                 c.execute("UPDATE agents SET spent_kopecks=spent_kopecks+? WHERE agent_id=? AND project_id=?",
@@ -501,8 +536,9 @@ class AgentRuntime:
                 require_scope(delegator, "job.delegate")
                 if job["agent_id"] not in descendants(c, project_id, actor):
                     raise PermissionDenied("cancel outside authority")
-            changed = c.execute("""UPDATE jobs SET state='cancelled', updated_at=?
-                WHERE project_id=? AND job_id=? AND state IN ('queued','running','waiting')""",
+            changed = c.execute("""UPDATE jobs SET state='cancelled', lease_until=NULL,
+                updated_at=? WHERE project_id=? AND job_id=?
+                AND state IN ('queued','running','waiting')""",
                 (now, project_id, job_id)).rowcount
             if changed != 1:
                 raise RuntimeError_("job cannot be cancelled")
@@ -542,23 +578,29 @@ class AgentRuntime:
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
             updated = c.execute(
-                "UPDATE jobs SET state='queued', updated_at=? WHERE project_id=? AND job_id=? AND state='running'",
+                "UPDATE jobs SET state='queued', lease_until=NULL, updated_at=? "
+                "WHERE project_id=? AND job_id=? AND state='running'",
                 (self._clock(), project_id, job_id),
             ).rowcount
             if updated != 1:
                 raise RuntimeError_("job cannot be requeued")
             self._audit(c, project_id, "system", "job_requeue", job_id, None, self._clock())
 
-    def recover(self, project_id, *, older_than=300):
+    def recover(self, project_id, *, older_than=300, source=None):
         project_id = _id(project_id, "project")
+        if source is not None and source not in {"internal", "gateway"}:
+            raise RuntimeError_("invalid source")
         now = self._clock()
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
-            changed = c.execute(
-                """UPDATE jobs SET state='queued', error='recovered', updated_at=?
-                   WHERE project_id=? AND state='running' AND updated_at<=?""",
-                (now, project_id, now - older_than),
-            ).rowcount
+            sql = """UPDATE jobs SET state='queued', error='recovered',
+                lease_until=NULL, updated_at=? WHERE project_id=? AND state='running'
+                AND COALESCE(lease_until, updated_at)<=?"""
+            values = [now, project_id, now - older_than]
+            if source is not None:
+                sql += " AND source=?"
+                values.append(source)
+            changed = c.execute(sql, values).rowcount
             self._audit(c, project_id, "system", "job_recover", None, str(changed), now)
         return changed
 

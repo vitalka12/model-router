@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.agent_runtime import AgentRuntime
 from src.database import DatabaseManager
 from src.finance import FinanceController
 from src.integration_gateway import IntegrationGateway
@@ -24,14 +25,18 @@ from src.provider_catalog import ProviderCatalog
 from src.router import TaskRouter
 
 
-def build(db_path, integration_dir, *, rate_limit=60, window_seconds=60):
+def build(db_path, integration_dir, *, rate_limit=60, window_seconds=60,
+          agent_dir=None):
     database = DatabaseManager(str(db_path))
     catalog = ProviderCatalog(database)
     finance = FinanceController(database, 110000)
     gateway = IntegrationGateway(integration_dir)
     gateway.initialize()
+    runtime = AgentRuntime(agent_dir or (Path(integration_dir) / "agents"))
+    runtime.initialize()
     service = GatewayService(
-        gateway, catalog=catalog, router=TaskRouter(None, finance))
+        gateway, runtime=runtime, catalog=catalog,
+        router=TaskRouter(None, finance))
     endpoint = IntegrationEndpoint(
         gateway, rate_limit=rate_limit, window_seconds=window_seconds)
     service.register(endpoint)
