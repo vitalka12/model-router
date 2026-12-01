@@ -112,6 +112,54 @@ class CatalogAdminTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertIn("not_found", data["error"])
 
+    def test_06_owner_commands_via_channel(self):
+        status, data = self.post("/admin/owner/call", {
+            "group": "finance", "method": "settings_view", "args": [], "kwargs": {}})
+        self.assertEqual(status, 200, data)
+        self.assertIn("budget", data["result"])
+        self.assertIn("paid", data["result"])
+
+        status, data = self.post("/admin/owner/call", {
+            "group": "shutdown", "method": "state", "args": [], "kwargs": {}})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["result"], [False, 0])
+
+        status, data = self.post("/admin/owner/call", {
+            "group": "dashboard", "method": "get_section", "args": ["approvals"],
+            "kwargs": {}})
+        self.assertEqual(status, 200, data)
+        self.assertIn("columns", data["result"])
+
+    def test_07_owner_whitelist_is_enforced(self):
+        status, data = self.post("/admin/owner/call", {
+            "group": "finance", "method": "drop_all", "args": [], "kwargs": {}})
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"], "ValueError")
+        status, _ = self.post("/admin/owner/call", {"group": "x"})
+        self.assertEqual(status, 400)
+
+    def test_08_key_import_through_owner_channel(self):
+        status, _ = self.post("/admin/provider/upsert", {
+            "provider_id": "deepseek", "name": "DeepSeek",
+            "protocol": "openai_compatible", "base_url": "https://api.deepseek.com",
+            "active": True})
+        self.assertEqual(status, 200)
+        secret = "sk-" + "a" * 40
+        status, data = self.post("/admin/owner/call", {
+            "group": "keys", "method": "import_key",
+            "args": ["deepseek", secret, False], "kwargs": {}})
+        self.assertEqual(status, 200, data)
+        self.assertNotIn(secret, json.dumps(data))
+        status, data = self.post("/admin/owner/call", {
+            "group": "keys", "method": "provider_key_status",
+            "args": ["deepseek"], "kwargs": {}})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["result"]["registered"], 1)
+        status, data = self.post("/admin/owner/call", {
+            "group": "keys", "method": "delete_key",
+            "args": ["deepseek"], "kwargs": {}})
+        self.assertEqual(status, 200, data)
+
     def test_05_loopback_and_token_policy(self):
         with self.assertRaises(ValueError):
             serve(CatalogAdmin(self.db_path), 0, TOKEN, host="0.0.0.0")

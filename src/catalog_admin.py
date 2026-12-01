@@ -14,8 +14,10 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import secrets
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -41,8 +43,11 @@ class AdminError(Exception):
 
 class CatalogAdmin:
     def __init__(self, db_path):
-        self.database = DatabaseManager(str(db_path))
+        self.db_path = str(db_path)
+        self.database = DatabaseManager(self.db_path)
         self.catalog = ProviderCatalog(self.database)
+        self._owner = None
+        self._owner_lock = threading.Lock()
 
     # --- read -----------------------------------------------------------
     def _tariffs(self):
@@ -183,6 +188,44 @@ class CatalogAdmin:
         self.catalog.set_verified(kind, ident, verified)
         return self.listing()
 
+    def owner_call(self, payload):
+        """Run one whitelisted owner command through the trusted OwnerService.
+
+        The owner service enforces its own command whitelist, argument checks,
+        one-time nonces and error mapping; this channel only transports the
+        signed-in owner's request from CLINER24's server process.
+        """
+        group = payload.get("group")
+        method = payload.get("method")
+        args = payload.get("args", [])
+        kwargs = payload.get("kwargs", {})
+        if (not isinstance(group, str) or not isinstance(method, str)
+                or not isinstance(args, list) or not isinstance(kwargs, dict)):
+            raise AdminError("invalid_owner_request")
+        with self._owner_lock:
+            if self._owner is None:
+                try:
+                    from src.owner_ipc import OwnerService
+
+                    self._owner = OwnerService(self.db_path)
+                except Exception:
+                    log.exception("owner service unavailable")
+                    raise AdminError("owner_unavailable", 503) from None
+            packet = json.dumps({
+                "v": 1, "nonce": secrets.token_hex(16), "issued": int(time.time()),
+                "group": group, "method": method, "args": args, "kwargs": kwargs,
+            }, ensure_ascii=False).encode("utf-8")
+            response = self._owner.handle_packet(packet)
+        if response is None:
+            raise AdminError("invalid_owner_request")
+        try:
+            data = json.loads(response)
+        except ValueError:
+            raise AdminError("invalid_owner_response", 500) from None
+        if not data.get("ok"):
+            raise AdminError(str(data.get("value") or "owner_error"))
+        return data.get("value")
+
     def handle(self, action, payload):
         if not isinstance(payload, dict):
             raise AdminError("invalid_body")
@@ -193,6 +236,7 @@ class CatalogAdmin:
             "tariff.set": lambda: self.set_tariff(payload),
             "state.set": lambda: self.set_state(payload),
             "verify.set": lambda: self.set_verified(payload),
+            "owner.call": lambda: self.owner_call(payload),
         }
         handler = actions.get(action)
         if handler is None:
@@ -264,6 +308,7 @@ ACTIONS = {
     "/admin/tariff/set": "tariff.set",
     "/admin/state/set": "state.set",
     "/admin/verify/set": "verify.set",
+    "/admin/owner/call": "owner.call",
 }
 
 
