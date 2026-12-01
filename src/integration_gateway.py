@@ -30,6 +30,7 @@ SCOPES = frozenset({
     "status.read", "catalog.read", "route.estimate", "task.create",
     "task.read", "task.claim", "task.result", "task.delegate",
     "employee.manage", "memory.read", "analytics.read", "tool.call",
+    "tool.claim", "tool.result",
 })
 
 
@@ -161,6 +162,8 @@ class IntegrationGateway:
         with path.open("xb") as stream:
             stream.write(encrypted)
             stream.flush()
+        if os.name != "nt":
+            os.chmod(path, 0o600)
         now = self._clock()
         self.initialize()
         with closing(self._connect()) as connection, connection:

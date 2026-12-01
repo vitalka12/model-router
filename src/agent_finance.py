@@ -126,6 +126,12 @@ class AgentFinanceBridge:
             raise FinanceBridgeError("operation is not dispatched")
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
+            existing = c.execute(
+                "SELECT cost_kopecks FROM steps WHERE job_id=? AND step_no=?",
+                (job_id, step_no)).fetchone()
+            if existing is not None:
+                return {"job_id": job_id, "step_no": step_no,
+                        "cost_kopecks": existing[0], "idempotent": True}
             used = c.execute("SELECT COALESCE(SUM(cost_kopecks),0) FROM steps WHERE job_id=?",
                              (job_id,)).fetchone()[0]
             if used + cost_kopecks > row["max_cost_kopecks"]:

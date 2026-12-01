@@ -174,9 +174,32 @@ class AgentRuntime:
                 ("source", "TEXT NOT NULL DEFAULT 'internal'"),
                 ("lease_until", "INTEGER"),
                 ("lease_token", "INTEGER NOT NULL DEFAULT 0"),
+                ("state_json", "TEXT"),
+                ("kind", "TEXT NOT NULL DEFAULT 'local'"),
             ):
                 if column not in job_columns:
                     c.execute(f"ALTER TABLE jobs ADD COLUMN {column} {ddl}")
+            c.execute("""CREATE TABLE IF NOT EXISTS tool_requests(
+                request_id TEXT PRIMARY KEY NOT NULL,
+                project_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                call_id TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                arguments_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN
+                    ('pending','claimed','done','failed','cancelled')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                lease_until INTEGER,
+                lease_token INTEGER NOT NULL DEFAULT 0,
+                result_json TEXT,
+                error TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(job_id, call_id)
+            ) STRICT""")
+            c.execute("""CREATE INDEX IF NOT EXISTS tool_requests_agent
+                ON tool_requests(project_id, agent_id, status)""")
             c.execute("""CREATE TABLE IF NOT EXISTS memory(
                 memory_id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL,
                 scope_key TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT""")
@@ -289,8 +312,11 @@ class AgentRuntime:
 
     def update_agent(self, project_id, agent_id, *, models=None, tools=None,
                      budget_kopecks=None, max_steps=None, max_tool_calls=None,
-                     max_seconds=None, max_tokens=None, scopes=None):
+                     max_seconds=None, max_tokens=None, scopes=None,
+                     actor="owner"):
         project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
+        if actor == agent_id:
+            raise PermissionDenied("agents cannot modify their own grant")
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT * FROM agents WHERE project_id=? AND agent_id=?",
@@ -377,7 +403,7 @@ class AgentRuntime:
             raise RuntimeError_("invalid priority")
         if type(max_attempts) is not int or not 1 <= max_attempts <= 5:
             raise RuntimeError_("invalid attempts")
-        if source not in {"internal", "gateway"}:
+        if source not in {"internal", "gateway", "router"}:
             raise RuntimeError_("invalid source")
         if job_id is not None:
             job_id = _id(job_id, "job")
@@ -438,7 +464,7 @@ class AgentRuntime:
 
     def claim(self, project_id, agent_id, *, source="internal", lease_seconds=None):
         project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
-        if source is not None and source not in {"internal", "gateway"}:
+        if source is not None and source not in {"internal", "gateway", "router"}:
             raise RuntimeError_("invalid source")
         if lease_seconds is not None and (
                 type(lease_seconds) is not int or not 30 <= lease_seconds <= 3600):
@@ -588,7 +614,7 @@ class AgentRuntime:
 
     def recover(self, project_id, *, older_than=300, source="internal"):
         project_id = _id(project_id, "project")
-        if source is not None and source not in {"internal", "gateway"}:
+        if source is not None and source not in {"internal", "gateway", "router"}:
             raise RuntimeError_("invalid source")
         now = self._clock()
         with closing(self._db()) as c, c:
@@ -603,6 +629,215 @@ class AgentRuntime:
             changed = c.execute(sql, values).rowcount
             self._audit(c, project_id, "system", "job_recover", None, str(changed), now)
         return changed
+
+    @staticmethod
+    def _execution_value(state):
+        if not isinstance(state, dict):
+            raise RuntimeError_("invalid execution state")
+        try:
+            encoded = json.dumps(state, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError):
+            raise RuntimeError_("invalid execution state") from None
+        if len(encoded) > 262144:
+            raise RuntimeError_("execution state too large")
+        return encoded
+
+    def save_execution(self, project_id, job_id, state):
+        project_id, job_id = _id(project_id, "project"), _id(job_id, "job")
+        encoded = self._execution_value(state)
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT state FROM jobs WHERE project_id=? AND job_id=?",
+                            (project_id, job_id)).fetchone()
+            if row is None:
+                raise RuntimeError_("job not found")
+            if row[0] in {"done", "failed", "cancelled"}:
+                raise RuntimeError_("job finished")
+            c.execute("UPDATE jobs SET state_json=?, updated_at=? WHERE job_id=?",
+                      (encoded, self._clock(), job_id))
+        return True
+
+    def execution(self, project_id, job_id):
+        project_id, job_id = _id(project_id, "project"), _id(job_id, "job")
+        with closing(self._db()) as c:
+            row = c.execute("SELECT state_json FROM jobs WHERE project_id=? AND job_id=?",
+                            (project_id, job_id)).fetchone()
+        if row is None:
+            raise RuntimeError_("job not found")
+        if not row[0]:
+            return None
+        try:
+            value = json.loads(row[0])
+        except ValueError:
+            raise RuntimeError_("invalid execution state") from None
+        return value if isinstance(value, dict) else None
+
+    def request_tool(self, project_id, job_id, agent_id, tool, arguments, call_id,
+                     *, timeout_seconds=300):
+        project_id = _id(project_id, "project")
+        job_id, agent_id, call_id = (_id(job_id, "job"), _id(agent_id, "agent"),
+                                     _id(call_id, "call"))
+        tool = _id(tool, "tool")
+        if type(timeout_seconds) is not int or not 30 <= timeout_seconds <= 3600:
+            raise RuntimeError_("invalid tool timeout")
+        if not isinstance(arguments, dict):
+            raise RuntimeError_("invalid tool arguments")
+        try:
+            args = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError):
+            raise RuntimeError_("invalid tool arguments") from None
+        if len(args) > 32768:
+            raise RuntimeError_("tool arguments too large")
+        now = self._clock()
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            job = c.execute("SELECT agent_id,state FROM jobs WHERE project_id=? AND job_id=?",
+                            (project_id, job_id)).fetchone()
+            if job is None or job["agent_id"] != agent_id:
+                raise RuntimeError_("job not found")
+            if job["state"] in {"done", "failed", "cancelled"}:
+                raise RuntimeError_("job finished")
+            existing = c.execute(
+                "SELECT request_id FROM tool_requests WHERE job_id=? AND call_id=?",
+                (job_id, call_id)).fetchone()
+            if existing is not None:
+                return self.get_tool_request(project_id, existing[0])
+            request_id = "tool-" + uuid4().hex
+            c.execute("""INSERT INTO tool_requests(request_id,project_id,job_id,agent_id,
+                call_id,tool,arguments_json,status,attempts,lease_until,lease_token,
+                created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',0,NULL,0,?,?)""",
+                (request_id, project_id, job_id, agent_id, call_id, tool, args, now, now))
+            c.execute("""UPDATE jobs SET state='waiting_tool', lease_until=NULL,
+                updated_at=? WHERE job_id=?""", (now, job_id))
+            self._audit(c, project_id, agent_id, "tool_request", job_id, tool, now)
+        return self.get_tool_request(project_id, request_id)
+
+    def tool_request_for_call(self, project_id, job_id, call_id):
+        project_id = _id(project_id, "project")
+        job_id, call_id = _id(job_id, "job"), _id(call_id, "call")
+        with closing(self._db()) as c:
+            row = c.execute(
+                "SELECT request_id FROM tool_requests WHERE project_id=? AND job_id=? "
+                "AND call_id=?", (project_id, job_id, call_id)).fetchone()
+        if row is None:
+            return None
+        return self.get_tool_request(project_id, row[0])
+
+    def get_tool_request(self, project_id, request_id):
+        project_id, request_id = _id(project_id, "project"), _id(request_id, "tool")
+        with closing(self._db()) as c:
+            row = c.execute(
+                "SELECT * FROM tool_requests WHERE project_id=? AND request_id=?",
+                (project_id, request_id)).fetchone()
+        if row is None:
+            raise RuntimeError_("tool request not found")
+        item = dict(row)
+        for field in ("arguments_json", "result_json"):
+            if item.get(field):
+                try:
+                    item[field[:-5]] = json.loads(item[field])
+                except ValueError:
+                    item[field[:-5]] = None
+            item.pop(field, None)
+        return item
+
+    def claim_tool(self, project_id, agent_id, *, lease_seconds=300):
+        project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
+        if type(lease_seconds) is not int or not 30 <= lease_seconds <= 3600:
+            raise RuntimeError_("invalid lease")
+        now = self._clock()
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                """SELECT request_id FROM tool_requests WHERE project_id=? AND agent_id=?
+                   AND (status='pending' OR (status='claimed' AND lease_until<=?))
+                   ORDER BY created_at LIMIT 1""",
+                (project_id, agent_id, now)).fetchone()
+            if row is None:
+                return None
+            c.execute("""UPDATE tool_requests SET status='claimed', attempts=attempts+1,
+                lease_until=?, lease_token=lease_token+1, updated_at=?
+                WHERE request_id=?""",
+                (now + lease_seconds, now, row[0]))
+            self._audit(c, project_id, agent_id, "tool_claim", row[0], None, now)
+        return self.get_tool_request(project_id, row[0])
+
+    def complete_tool(self, project_id, request_id, lease_token, *, result=None,
+                      error=None):
+        project_id, request_id = _id(project_id, "project"), _id(request_id, "tool")
+        if type(lease_token) is not int or lease_token < 1:
+            raise RuntimeError_("invalid lease token")
+        if error is not None and (not isinstance(error, str) or len(error) > 2000):
+            raise RuntimeError_("invalid tool error")
+        encoded = None
+        if result is not None:
+            try:
+                encoded = json.dumps(result, ensure_ascii=False, sort_keys=True)
+            except (TypeError, ValueError):
+                raise RuntimeError_("invalid tool result") from None
+            if len(encoded) > 65536:
+                raise RuntimeError_("tool result too large")
+        now = self._clock()
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT * FROM tool_requests WHERE project_id=? AND request_id=?",
+                (project_id, request_id)).fetchone()
+            if row is None:
+                raise RuntimeError_("tool request not found")
+            if row["status"] in {"done", "failed", "cancelled"}:
+                return self.get_tool_request(project_id, request_id)
+            if row["status"] != "claimed" or row["lease_token"] != lease_token:
+                raise RuntimeError_("stale tool lease")
+            status = "failed" if error else "done"
+            c.execute("""UPDATE tool_requests SET status=?, result_json=?, error=?,
+                lease_until=NULL, updated_at=? WHERE request_id=?""",
+                (status, encoded, error, now, request_id))
+            c.execute("""UPDATE jobs SET state='queued', lease_until=NULL, updated_at=?
+                WHERE project_id=? AND job_id=? AND state='waiting_tool'""",
+                (now, project_id, row["job_id"]))
+            self._audit(c, project_id, row["agent_id"], "tool_" + status,
+                        row["job_id"], row["tool"], now)
+        return self.get_tool_request(project_id, request_id)
+
+    def cancel_tool(self, project_id, request_id, *, actor="owner"):
+        project_id, request_id = _id(project_id, "project"), _id(request_id, "tool")
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            changed = c.execute(
+                """UPDATE tool_requests SET status='cancelled', lease_until=NULL,
+                   updated_at=? WHERE project_id=? AND request_id=?
+                   AND status IN ('pending','claimed')""",
+                (self._clock(), project_id, request_id)).rowcount
+            if changed != 1:
+                raise RuntimeError_("tool request cannot be cancelled")
+            self._audit(c, project_id, actor, "tool_cancel", request_id, None,
+                        self._clock())
+        return True
+
+    def expire_tool_requests(self, project_id, *, older_than=300):
+        """Fail timed-out tool requests and their jobs; never redeliver them."""
+        project_id = _id(project_id, "project")
+        if type(older_than) is not int or older_than < 30:
+            raise RuntimeError_("invalid tool timeout")
+        now = self._clock()
+        with closing(self._db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            rows = c.execute(
+                """SELECT request_id, job_id FROM tool_requests WHERE project_id=?
+                   AND status IN ('pending','claimed') AND created_at<=?""",
+                (project_id, now - older_than)).fetchall()
+            for request_id, job_id in rows:
+                c.execute("""UPDATE tool_requests SET status='failed',
+                    error='tool_timeout', lease_until=NULL, updated_at=?
+                    WHERE request_id=?""", (now, request_id))
+                c.execute("""UPDATE jobs SET state='failed', error='tool_timeout',
+                    lease_until=NULL, updated_at=? WHERE project_id=? AND job_id=?
+                    AND state='waiting_tool'""", (now, project_id, job_id))
+            if rows:
+                self._audit(c, project_id, "system", "tool_timeout", None,
+                            str(len(rows)), now)
+        return len(rows)
 
     def _agent_or_deny(self, c, project_id, agent_id):
         row = c.execute("SELECT * FROM agents WHERE project_id=? AND agent_id=?",

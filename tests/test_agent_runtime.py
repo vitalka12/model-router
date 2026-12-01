@@ -91,3 +91,16 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertIsNone(self.runtime.claim("cliner24", "temp"))
         actions = self.runtime.actions("cliner24")
         self.assertTrue(actions)
+
+    def test_07_agent_cannot_change_own_grant(self):
+        from src.agent_permissions import PermissionDenied
+        with self.assertRaises(PermissionDenied):
+            self.runtime.update_agent("cliner24", "anna", budget_kopecks=999999,
+                                      actor="anna")
+        with self.assertRaises(PermissionDenied):
+            self.runtime.update_agent("cliner24", "anna", scopes=("chat.send.project",),
+                                      actor="anna")
+        # The trusted owner path still works.
+        updated = self.runtime.update_agent("cliner24", "anna", budget_kopecks=100,
+                                            actor="owner")
+        self.assertEqual(updated["budget_kopecks"], 100)

@@ -300,6 +300,122 @@ class GatewayServiceTests(unittest.TestCase):
             self.call("/v1/tasks/delegate", {"parent_task_id": "x", "agent_id": "anna", "goal": "x"},
                       project="other", secret="other-secret-" + "y" * 32)
 
+    def test_19_paid_model_task_uses_router_executor_only(self):
+        from src.agent_executor import AgentExecutor
+
+        paid = GatewayService(self.gateway, runtime=self.runtime,
+                              paid_execution=True)
+        principal = {"project_id": "cliner24", "budget_kopecks": 1000,
+                     "scopes": ("task.create", "task.read")}
+        paid.create_employee(principal, {
+            "agent_id": "anna", "role": "Анна", "models": ["m1"],
+            "tools": ["crm"], "scopes": ["job.submit", "memory.write.own"],
+            "budget_kopecks": 100})
+        task = paid.create_task(principal, {
+            "agent_id": "anna", "goal": "анализ", "max_cost_kopecks": 10,
+            "tokens": [100, 50, 0, 0, 0]})["task"]
+        self.assertEqual(task["kind"], "model")
+        # External workers cannot claim or complete a router-executed task.
+        self.assertIsNone(paid.claim_task(principal, {"agent_id": "anna"})["task"])
+        with self.assertRaises(GatewayDenied):
+            paid.complete_task(principal, {
+                "task_id": task["task_id"], "status": "done",
+                "lease_token": 1, "result": {}})
+        executor = AgentExecutor(
+            self.runtime,
+            lambda model_id, goal, tools: {"text": "итог", "cost_kopecks": 5})
+        done = executor.run_once("cliner24", "anna", source="router")
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(done["cost_kopecks"], 5)
+        seen = paid.task_status(principal, {"task_id": task["task_id"]})["task"]
+        self.assertEqual(seen["status"], "done")
+        self.assertEqual(seen["cost_kopecks"], 5)
+        self.assertTrue(paid.status(principal)["paid_execution"])
+
+    def test_21_owner_assertion_is_required_and_single_use(self):
+        from src.owner_assertion import OwnerAuthority
+
+        authority = OwnerAuthority(self.root / "owner", clock=lambda: 1000)
+        admin = GatewayService(self.gateway, runtime=self.runtime,
+                               owner_authority=authority)
+        principal = {"project_id": "cliner24", "budget_kopecks": 1000,
+                     "scopes": ("employee.manage",)}
+        admin.create_employee(principal, {
+            "agent_id": "anna", "role": "Анна", "models": ["m1"],
+            "tools": [], "scopes": [], "budget_kopecks": 100})
+        with self.assertRaises(GatewayDenied):
+            admin.admin_action(principal, {"action": "set_budget",
+                                           "params": {"agent_id": "anna",
+                                                      "budget_kopecks": 200}})
+        params = {"agent_id": "anna", "budget_kopecks": 200}
+        token = authority.issue("cliner24", "set_budget", params)
+        self.assertTrue(admin.admin_action(principal, {
+            "action": "set_budget", "params": params, "assertion": token})["applied"])
+        self.assertEqual(self.runtime.get_agent("cliner24", "anna")["budget_kopecks"],
+                         200)
+        with self.assertRaises(GatewayDenied):
+            admin.admin_action(principal, {"action": "set_budget", "params": params,
+                                           "assertion": token})
+        with self.assertRaises(GatewayDenied):
+            admin.admin_action(principal, {"action": "set_budget",
+                                           "params": {"agent_id": "anna",
+                                                      "budget_kopecks": 300},
+                                           "assertion": token})
+
+    def test_22_paid_task_external_tool_round_trip(self):
+        from src.agent_executor import AgentExecutor
+
+        paid = GatewayService(self.gateway, runtime=self.runtime,
+                              paid_execution=True)
+        principal = {"project_id": "cliner24", "budget_kopecks": 1000,
+                     "scopes": ("task.create", "task.read", "task.claim",
+                                "task.result", "employee.manage", "tool.claim",
+                                "tool.result")}
+        paid.create_employee(principal, {
+            "agent_id": "anna", "role": "Анна", "models": ["m1"],
+            "tools": ["crm"], "scopes": ["job.submit", "memory.write.own"],
+            "budget_kopecks": 100})
+        task = paid.create_task(principal, {
+            "agent_id": "anna", "goal": "проверь заказ",
+            "max_cost_kopecks": 20})["task"]
+        calls = []
+
+        def model(model_id, goal, tools, context=None):
+            calls.append(context)
+            if not context:
+                return {"text": "нужен crm", "cost_kopecks": 2,
+                        "tool_calls": [{"id": "call-x", "name": "crm",
+                                        "arguments": {"order": 1}}]}
+            return {"text": "готово", "cost_kopecks": 2}
+
+        executor = AgentExecutor(self.runtime, model, external_tools=("crm",))
+        self.assertIsNone(executor.run_once("cliner24", "anna", source="router"))
+        self.assertEqual(paid.task_status(principal, {
+            "task_id": task["task_id"]})["task"]["status"], "waiting_tool")
+        tool = paid.claim_tool(principal, {"agent_id": "anna"})["tool"]
+        self.assertEqual(tool["tool"], "crm")
+        paid.complete_tool(principal, {
+            "request_id": tool["request_id"],
+            "lease_token": tool["lease_token"],
+            "result": {"found": True}})
+        done = executor.run_once("cliner24", "anna", source="router")
+        self.assertEqual(done["state"], "done")
+        seen = paid.task_status(principal, {"task_id": task["task_id"]})["task"]
+        self.assertEqual(seen["status"], "done")
+        self.assertEqual(seen["cost_kopecks"], 4)
+        self.assertEqual(len(calls), 2)
+        with self.assertRaises(GatewayDenied):
+            paid.complete_task(principal, {"task_id": task["task_id"],
+                                           "status": "done", "lease_token": 1})
+
+    def test_20_paid_execution_is_disabled_by_default(self):
+        principal = {"project_id": "cliner24", "budget_kopecks": 1000,
+                     "scopes": ("task.create", "task.read")}
+        with self.assertRaises(GatewayDenied):
+            self.service.create_task(principal, {
+                "agent_id": "anna", "goal": "анализ",
+                "max_cost_kopecks": 10})
+
     def test_17_crash_between_link_and_job_is_recovered(self):
         self.employee()
         task = self.create()

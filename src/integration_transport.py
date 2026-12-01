@@ -32,6 +32,10 @@ ROUTES = {
     ("POST", "/v1/memory/read"): "memory.read",
     ("POST", "/v1/analytics"): "analytics.read",
     ("POST", "/v1/tools/call"): "tool.call",
+    ("POST", "/v1/tools/claim"): "tool.claim",
+    ("POST", "/v1/tools/result"): "tool.result",
+    ("POST", "/v1/tools/cancel"): "tool.call",
+    ("POST", "/v1/admin/action"): "employee.manage",
 }
 
 

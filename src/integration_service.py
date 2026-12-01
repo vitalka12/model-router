@@ -89,7 +89,8 @@ def _safe_result(value):
 
 class GatewayService:
     def __init__(self, gateway, *, runtime, catalog=None, router=None,
-                 shutdown=None, clock=None):
+                 shutdown=None, paid_execution=False, owner_authority=None,
+                 clock=None):
         if runtime is None:
             raise GatewayError("agent runtime required")
         self.gateway = gateway
@@ -97,6 +98,10 @@ class GatewayService:
         self.catalog = catalog
         self.router = router
         self.shutdown = shutdown
+        if type(paid_execution) is not bool:
+            raise GatewayError("invalid paid execution flag")
+        self.paid_execution = paid_execution
+        self.owner_authority = owner_authority
         self.path = gateway.directory / DB_NAME
         self._clock = clock if callable(clock) else lambda: int(time.time())
         self.initialize()
@@ -116,12 +121,18 @@ class GatewayService:
                     priority INTEGER NOT NULL,
                     parent_task_id TEXT,
                     max_cost_kopecks INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'tool',
                     routing_json TEXT,
                     request_json TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 )"""
             )
+            link_columns = {row[1] for row in connection.execute(
+                "PRAGMA table_info(task_links)")}
+            if "kind" not in link_columns:
+                connection.execute(
+                    "ALTER TABLE task_links ADD COLUMN kind TEXT NOT NULL DEFAULT 'tool'")
             connection.execute(
                 """CREATE INDEX IF NOT EXISTS task_links_project
                    ON task_links(project_id, created_at)"""
@@ -201,6 +212,7 @@ class GatewayService:
             "priority": job["priority"],
             "attempts": job["attempts"],
             "max_cost_kopecks": link["max_cost_kopecks"],
+            "kind": link["kind"],
             "cost_kopecks": job["cost_kopecks"],
             "result": result,
             "error": job["error"],
@@ -242,7 +254,7 @@ class GatewayService:
         return {"service_version": SERVICE_VERSION, "project_id": project,
                 "tasks": counts, "employees": len(self.runtime.list_agents(project)),
                 "budget": self.gateway.budget_status(project),
-                "paid_execution": False,
+                "paid_execution": self.paid_execution,
                 "scopes": sorted(principal["scopes"])}
 
     def catalog_view(self, principal, body=None):
@@ -276,7 +288,8 @@ class GatewayService:
                   "complexity_level": body.get("complexity_level")
                   or classification["complexity_level"],
                   "classification": classification,
-                  "execution_allowed": False, "paid_execution": False}
+                  "execution_allowed": False,
+                  "paid_execution": self.paid_execution}
         if self.catalog is None or self.router is None:
             return {**result, "reason": "routing_unavailable"}
         tokens = body.get("tokens")
@@ -305,7 +318,8 @@ class GatewayService:
                 "requires_approval": recommendation.get("requires_approval"),
                 "reason": recommendation.get("reason"),
                 "excluded_candidates": recommendation.get("excluded_candidates", []),
-                "execution_allowed": False, "paid_execution": False}
+                "execution_allowed": False,
+                "paid_execution": self.paid_execution}
 
     def _ensure_ai_allowed(self):
         if self.shutdown is None:
@@ -438,7 +452,8 @@ class GatewayService:
                 return self.runtime.submit(
                     link["project_id"], request["agent_id"], request["goal"],
                     priority=request["priority"], parent_job=request["parent_job"],
-                    max_attempts=1, source="gateway", job_id=link["job_id"])
+                    max_attempts=1,
+                    source=request.get("source", "gateway"), job_id=link["job_id"])
             except RuntimeError_ as error:
                 if "exists" in str(error):
                     return self.runtime.get_job(link["project_id"], link["job_id"])
@@ -457,8 +472,10 @@ class GatewayService:
         if parent is not None:
             parent = _identifier(parent, "parent task id")
         max_cost = _integer(body.get("max_cost_kopecks", 0), "max cost")
-        if max_cost != 0:
+        kind = "model" if max_cost > 0 else "tool"
+        if kind == "model" and not self.paid_execution:
             raise GatewayDenied("paid execution is not enabled")
+        source = "router" if kind == "model" else "gateway"
         idem = body.get("idempotency_key")
         idem_key = _text(idem, "idempotency key", 128) if idem is not None else None
         digest = self._request_hash(body)
@@ -474,7 +491,8 @@ class GatewayService:
                 raise GatewayDenied("parent task not found")
             parent_job = parent_link["job_id"]
         request = json.dumps({"agent_id": agent_id, "goal": goal,
-                              "priority": priority, "parent_job": parent_job},
+                              "priority": priority, "parent_job": parent_job,
+                              "source": source, "kind": kind},
                              ensure_ascii=False, sort_keys=True)
         try:
             with closing(self._connect()) as connection, connection:
@@ -490,25 +508,25 @@ class GatewayService:
                         return json.loads(saved["response_json"])
                 connection.execute(
                     """INSERT INTO task_links(task_id,project_id,job_id,external_id,
-                         agent_id,goal,priority,parent_task_id,max_cost_kopecks,
+                         agent_id,goal,priority,parent_task_id,max_cost_kopecks,kind,
                          routing_json,request_json,created_at,updated_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (task_id, project, job_id, external_id, agent_id, goal, priority,
-                     parent, max_cost,
+                     parent, max_cost, kind,
                      json.dumps(routing, ensure_ascii=False) if routing else None,
                      request, now, now),
                 )
                 try:
                     self.runtime.submit(
                         project, agent_id, goal, priority=priority, parent_job=parent_job,
-                        max_attempts=1, source="gateway", job_id=job_id)
+                        max_attempts=1, source=source, job_id=job_id)
                 except RuntimeError_ as error:
                     connection.rollback()
                     raise GatewayDenied("task submit denied: " + str(error)) from None
                 self._audit(connection, project, "task_create", task_id, agent_id)
                 link = self._link(connection, project, task_id)
                 response = {"task": self._task(link), "idempotency_key": idem_key,
-                            "paid_execution": False}
+                            "paid_execution": kind == "model"}
                 if idem_key is not None:
                     connection.execute(
                         "INSERT INTO idempotency(project_id,idempotency_key,path,"
@@ -618,6 +636,8 @@ class GatewayService:
             link = self._link(connection, project, task_id)
             if link is None:
                 raise GatewayDenied("task not found")
+            if link["kind"] == "model":
+                raise GatewayDenied("model task is completed by the router")
             job = self.runtime.get_job(project, link["job_id"])
             if job["state"] in {"done", "failed", "cancelled"}:
                 return {"task": self._task(link, job)}
@@ -701,7 +721,108 @@ class GatewayService:
         return {"project_id": project, "total": total,
                 "by_agent": sorted(by_agent.values(), key=lambda item: item["agent_id"]),
                 "budget": self.gateway.budget_status(project),
-                "paid_execution": False}
+                "paid_execution": self.paid_execution}
+
+    def admin_action(self, principal, body):
+        if not isinstance(body, dict):
+            raise GatewayError("invalid body")
+        if self.owner_authority is None:
+            raise GatewayDenied("owner assertion unavailable")
+        action = body.get("action")
+        if action not in {"assign_model", "set_budget", "set_permissions",
+                          "stop_employee", "emergency_stop"}:
+            raise GatewayError("unsupported admin action")
+        params = body.get("params") or {}
+        if not isinstance(params, dict):
+            raise GatewayError("invalid admin parameters")
+        token = body.get("assertion")
+        project = principal["project_id"]
+        try:
+            self.owner_authority.verify(token, project, action, params)
+        except Exception:
+            raise GatewayDenied("owner assertion rejected") from None
+        agent_id = params.get("agent_id")
+        try:
+            if action == "assign_model":
+                self.runtime.update_agent(
+                    project, _identifier(agent_id, "agent id"),
+                    models=_list(params.get("models"), "models"), actor="owner")
+            elif action == "set_budget":
+                self.runtime.update_agent(
+                    project, _identifier(agent_id, "agent id"),
+                    budget_kopecks=_integer(params.get("budget_kopecks"),
+                                            "budget"), actor="owner")
+            elif action == "set_permissions":
+                self.runtime.update_agent(
+                    project, _identifier(agent_id, "agent id"),
+                    scopes=_list(params.get("scopes"), "scopes"), actor="owner")
+            elif action == "stop_employee":
+                self.runtime.set_status(project, _identifier(agent_id, "agent id"),
+                                        False)
+            else:
+                if self.shutdown is None:
+                    raise GatewayDenied("emergency shutdown unavailable")
+                self.shutdown.trigger()
+        except GatewayDenied:
+            raise
+        except Exception as error:
+            raise GatewayDenied("admin action denied: " + type(error).__name__) from None
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._audit(connection, project, "owner_" + action, agent_id)
+        return {"action": action, "applied": True}
+
+    def claim_tool(self, principal, body):
+        if not isinstance(body, dict):
+            raise GatewayError("invalid body")
+        self._ensure_ai_allowed()
+        project = principal["project_id"]
+        agent_id = _identifier(body.get("agent_id"), "agent id")
+        self._employee_active(project, agent_id)
+        self.runtime.expire_tool_requests(project, older_than=LEASE_SECONDS)
+        try:
+            request = self.runtime.claim_tool(project, agent_id)
+        except RuntimeError_:
+            raise GatewayDenied("employee unavailable") from None
+        if request is None:
+            return {"tool": None}
+        return {"tool": {
+            "request_id": request["request_id"],
+            "job_id": request["job_id"],
+            "agent_id": request["agent_id"],
+            "tool": request["tool"],
+            "arguments": request.get("arguments") or {},
+            "lease_token": request["lease_token"],
+            "created_at": request["created_at"],
+        }}
+
+    def complete_tool(self, principal, body):
+        if not isinstance(body, dict):
+            raise GatewayError("invalid body")
+        project = principal["project_id"]
+        request_id = _identifier(body.get("request_id"), "request id")
+        token = _integer(body.get("lease_token"), "lease token", 1)
+        error = _optional_text(body.get("error"), "error", 2000)
+        result = body.get("result")
+        try:
+            request = self.runtime.complete_tool(
+                project, request_id, token, result=result, error=error)
+        except RuntimeError_ as failure:
+            if "stale" in str(failure):
+                raise GatewayDenied("stale tool lease") from None
+            raise GatewayDenied("tool result rejected") from None
+        return {"tool": {"request_id": request["request_id"],
+                         "status": request["status"],
+                         "job_id": request["job_id"]}}
+
+    def cancel_tool(self, principal, body):
+        request_id = _identifier((body or {}).get("request_id"), "request id")
+        try:
+            self.runtime.cancel_tool(principal["project_id"], request_id,
+                                     actor="owner")
+        except RuntimeError_:
+            raise GatewayDenied("tool request cannot be cancelled") from None
+        return {"request_id": request_id, "cancelled": True}
 
     def register(self, endpoint):
         """Register every universal route on an IntegrationEndpoint."""
@@ -719,6 +840,10 @@ class GatewayService:
             ("POST", "/v1/employees"): self.create_employee,
             ("POST", "/v1/employees/list"): self.list_employees,
             ("POST", "/v1/employees/revoke"): self.revoke_employee,
+            ("POST", "/v1/tools/claim"): self.claim_tool,
+            ("POST", "/v1/tools/result"): self.complete_tool,
+            ("POST", "/v1/tools/cancel"): self.cancel_tool,
+            ("POST", "/v1/admin/action"): self.admin_action,
             ("POST", "/v1/analytics"): self.analytics,
         }
         for (method, path), handler in routes.items():

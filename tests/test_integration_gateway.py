@@ -56,14 +56,16 @@ class IntegrationGatewayTests(unittest.TestCase):
             self.request(scope="analytics.read")
 
     def test_04_revoke_and_status(self):
+        import os
         projects = self.gateway.list_projects()
         self.assertEqual(projects[0]["project_id"], "cliner24")
-        secret_files = list((self.directory / "integration-vault").glob("*.dpapi"))
-        self.assertEqual(len(secret_files), 1)
+        suffix = ".dpapi" if os.name == "nt" else ".vault"
+        vault = self.directory / "integration-vault"
+        self.assertEqual(len(list(vault.glob("*" + suffix))), 1)
         self.gateway.revoke("cliner24")
         with self.assertRaises(GatewayDenied):
             self.request(nonce="e" * 32)
-        self.assertEqual(list((self.directory / "integration-vault").glob("*.dpapi")), [])
+        self.assertEqual(list(vault.glob("*" + suffix)), [])
 
     def test_05_validation(self):
         with self.assertRaises(GatewayError):

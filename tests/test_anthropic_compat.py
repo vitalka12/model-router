@@ -108,6 +108,18 @@ class RequestTranslationTests(unittest.TestCase):
                     "messages": [{"role": "user", "content": [
                         {"type": "image", "source": {"type": "url", "url": url}}]}]})
 
+    def test_dns_resolver_rejects_private_answers(self):
+        payload = {"model": "m", "max_tokens": 5,
+                   "messages": [{"role": "user", "content": [
+                       {"type": "image", "source": {"type": "url",
+                                                    "url": "https://cdn.example/a.png"}}]}]}
+        self.assertIn("cdn.example", json.dumps(
+            to_openai_request(payload, resolver=lambda host: ["93.184.216.34"])))
+        for answer in (["127.0.0.1"], ["10.1.2.3"], ["::1"],
+                       ["169.254.169.254"], []):
+            with self.assertRaises(AnthropicCompatError):
+                to_openai_request(payload, resolver=lambda host, a=answer: a)
+
     def test_invalid_requests_are_rejected(self):
         cases = [
             {"messages": [{"role": "user", "content": "x"}], "max_tokens": 5},

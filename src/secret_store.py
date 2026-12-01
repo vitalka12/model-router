@@ -226,6 +226,8 @@ class SecretStore:
                 old = row[0] if row else None
                 with path.open('xb') as f:
                     f.write(encrypted); f.flush(); os.fsync(f.fileno())
+                if os.name != 'nt':
+                    os.chmod(path, 0o600)
                 c.execute("INSERT INTO provider_api_keys(provider_id,encrypted_key_reference) VALUES(?,?) ON CONFLICT(provider_id) DO UPDATE SET encrypted_key_reference=excluded.encrypted_key_reference,updated_at_utc=datetime('now')",(provider,ref))
                 self._audit(c,'key_replace' if replace else 'key_add',provider)
         except StaleKeyRevisionError:

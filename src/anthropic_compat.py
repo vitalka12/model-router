@@ -68,7 +68,7 @@ def _text_blocks(content, *, where):
     return parts
 
 
-def _external_image_url(value):
+def _external_image_url(value, resolver=None):
     _require(isinstance(value, str) and value.startswith("https://"),
              "invalid image url")
     _require(len(value) <= 1000000, "image url too long")
@@ -89,10 +89,29 @@ def _external_image_url(value):
                       or address.is_link_local or address.is_reserved
                       or address.is_unspecified or address.is_multicast),
                  "image host denied")
+    elif resolver is not None:
+        # DNS-rebinding defense: resolve before sending and reject any
+        # private answer. The provider may still resolve differently later;
+        # callers that need pinning must use a proxy that pins the IP.
+        try:
+            addresses = resolver(host)
+        except Exception:
+            raise AnthropicCompatError("image host resolution failed") from None
+        _require(isinstance(addresses, (list, tuple)) and addresses,
+                 "image host resolution failed")
+        for item in addresses:
+            try:
+                resolved = ipaddress.ip_address(str(item))
+            except ValueError:
+                raise AnthropicCompatError("image host resolution failed") from None
+            _require(not (resolved.is_private or resolved.is_loopback
+                          or resolved.is_link_local or resolved.is_reserved
+                          or resolved.is_unspecified or resolved.is_multicast),
+                     "image host denied")
     return value
 
 
-def _image_part(block):
+def _image_part(block, resolver=None):
     source = block.get("source")
     _require(isinstance(source, dict), "invalid image source")
     if source.get("type") == "base64":
@@ -103,7 +122,7 @@ def _image_part(block):
                  "invalid image data")
         url = "data:" + source["media_type"] + ";base64," + source["data"]
     elif source.get("type") == "url":
-        url = _external_image_url(source.get("url"))
+        url = _external_image_url(source.get("url"), resolver)
     else:
         raise AnthropicCompatError("unsupported image source")
     return {"type": "image_url", "image_url": {"url": url}}
@@ -189,7 +208,7 @@ def _response_format(payload):
     raise AnthropicCompatError("unsupported response_format")
 
 
-def _convert_messages(payload):
+def _convert_messages(payload, resolver=None):
     messages = payload.get("messages")
     _require(isinstance(messages, list) and 1 <= len(messages) <= 256,
              "invalid messages")
@@ -219,7 +238,7 @@ def _convert_messages(payload):
                 text_parts.append({"type": "text", "text": block["text"]})
             elif kind == "image":
                 _require(role == "user", "image in assistant message")
-                image_parts.append(_image_part(block))
+                image_parts.append(_image_part(block, resolver))
             elif kind == "tool_use":
                 _require(role == "assistant", "tool_use outside assistant message")
                 call_id = block.get("id")
@@ -266,7 +285,7 @@ def _convert_messages(payload):
     return result
 
 
-def to_openai_request(payload):
+def to_openai_request(payload, *, resolver=None):
     """Translate an Anthropic Messages payload into an OpenAI chat body."""
     _require(isinstance(payload, dict), "invalid request")
     model = payload.get("model")
@@ -274,7 +293,7 @@ def to_openai_request(payload):
     max_tokens = payload.get("max_tokens")
     _require(type(max_tokens) is int and 1 <= max_tokens <= MAX_TOKENS,
              "max_tokens is required")
-    messages = _convert_messages(payload)
+    messages = _convert_messages(payload, resolver)
     tools = _tools(payload.get("tools"))
     choice = _tool_choice(payload.get("tool_choice")) if tools else None
     response_format = _response_format(payload)
@@ -352,13 +371,16 @@ class AnthropicFacade:
     approval stay outside this class.
     """
 
-    def __init__(self, complete):
+    def __init__(self, complete, *, resolver=None):
         if not callable(complete):
             raise AnthropicCompatError("complete callable required")
+        if resolver is not None and not callable(resolver):
+            raise AnthropicCompatError("resolver must be callable")
         self.complete = complete
+        self.resolver = resolver
 
     def create(self, payload):
-        request = to_openai_request(payload)
+        request = to_openai_request(payload, resolver=self.resolver)
         if payload.get("stream"):
             raise AnthropicCompatError("streaming uses translate_sse_lines")
         parsed = self.complete(request)
