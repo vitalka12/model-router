@@ -96,6 +96,18 @@ class RequestTranslationTests(unittest.TestCase):
                          "https://example.com/a.png")
         self.assertEqual(body["messages"][2]["content"], "[tool error] сбой")
 
+    def test_private_and_loopback_image_hosts_are_rejected(self):
+        for url in ("https://127.0.0.1/a.png", "https://10.0.0.5/a.png",
+                    "https://192.168.1.2/a.png", "https://169.254.1.1/a.png",
+                    "https://[::1]/a.png", "https://localhost/a.png",
+                    "http://example.com/a.png",
+                    "https://user:pass@example.com/a.png"):
+            with self.assertRaises(AnthropicCompatError):
+                to_openai_request({
+                    "model": "m", "max_tokens": 5,
+                    "messages": [{"role": "user", "content": [
+                        {"type": "image", "source": {"type": "url", "url": url}}]}]})
+
     def test_invalid_requests_are_rejected(self):
         cases = [
             {"messages": [{"role": "user", "content": "x"}], "max_tokens": 5},

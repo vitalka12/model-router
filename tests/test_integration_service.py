@@ -78,7 +78,8 @@ class GatewayServiceTests(unittest.TestCase):
     def employee(self, project="cliner24", secret=None, **overrides):
         body = {"agent_id": "anna", "role": "Главный ИИ-диспетчер",
                 "models": ["m1"], "tools": ["crm"],
-                "scopes": ["job.submit", "job.delegate", "memory.read.own"],
+                "scopes": ["job.submit", "job.delegate", "memory.read.own",
+                           "memory.write.own"],
                 "budget_kopecks": 100, **overrides}
         return self.call("/v1/employees", body, project=project, secret=secret)
 
@@ -113,6 +114,9 @@ class GatewayServiceTests(unittest.TestCase):
         self.assertEqual(task["status"], "queued")
         self.assertEqual(task["agent_id"], "anna")
         self.assertEqual(task["cost_kopecks"], 0)
+        # The internal model executor must never consume an external task.
+        self.assertIsNone(self.runtime.claim("cliner24", "anna"))
+        self.assertEqual(self.runtime.recover("cliner24", older_than=0), 0)
         seen = self.call("/v1/tasks/status", {"task_id": task["task_id"]})
         self.assertEqual(seen["task"]["task_id"], task["task_id"])
         with self.assertRaises(GatewayDenied):
@@ -157,6 +161,9 @@ class GatewayServiceTests(unittest.TestCase):
         self.assertEqual(done["cost_kopecks"], 0)
         job = self.runtime.get_job("cliner24", task["job_id"])
         self.assertEqual(job["state"], "done")
+        memory = self.runtime.list_memory("cliner24", "agent:anna")
+        self.assertTrue(any("task-1" in item["content"] or task["task_id"] in item["content"]
+                            for item in memory))
         # Repeated result is idempotent and does not change the job.
         again = self.call("/v1/tasks/result", {
             "task_id": task["task_id"], "status": "done",
@@ -244,6 +251,17 @@ class GatewayServiceTests(unittest.TestCase):
         listed = self.call("/v1/employees/list", {})
         self.assertEqual(len(listed["employees"]), 2)
 
+    def test_18_temporary_employee_expiry_is_bounded(self):
+        self.employee()
+        now = int(time.time())
+        with self.assertRaises(GatewayDenied):
+            self.employee(agent_id="temp-past", expires_at=now - 10)
+        with self.assertRaises(GatewayDenied):
+            self.employee(agent_id="temp-far", expires_at=now + 90000)
+        created = self.employee(agent_id="temp-ok", expires_at=now + 600)
+        self.assertTrue(created["employee"]["temporary"])
+        self.assertGreater(created["employee"]["expires_at"], now)
+
     def test_11_gateway_scope_cannot_be_an_employee_scope(self):
         with self.assertRaises(GatewayError):
             self.employee(scopes=["task.claim"])
@@ -281,6 +299,60 @@ class GatewayServiceTests(unittest.TestCase):
         with self.assertRaises(GatewayDenied):
             self.call("/v1/tasks/delegate", {"parent_task_id": "x", "agent_id": "anna", "goal": "x"},
                       project="other", secret="other-secret-" + "y" * 32)
+
+    def test_17_crash_between_link_and_job_is_recovered(self):
+        self.employee()
+        task = self.create()
+        with closing(sqlite3.connect(self.runtime.path)) as connection, connection:
+            connection.execute("DELETE FROM jobs WHERE job_id=?", (task["job_id"],))
+        seen = self.call("/v1/tasks/status", {"task_id": task["task_id"]})
+        self.assertEqual(seen["task"]["status"], "queued")
+        claimed = self.claim()
+        self.assertEqual(claimed["task"]["task_id"], task["task_id"])
+        done = self.call("/v1/tasks/result", {
+            "task_id": task["task_id"], "status": "done",
+            "lease_token": claimed["lease_token"], "result": {"ok": True}})
+        self.assertEqual(done["task"]["status"], "done")
+
+    def test_15_concurrent_claim_has_one_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.employee()
+        task = self.create()
+        principal = {"project_id": "cliner24"}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda _: self.service.claim_task(principal, {"agent_id": "anna"}),
+                range(2)))
+        winners = [item for item in results if item["task"] is not None]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(winners[0]["task"]["task_id"], task["task_id"])
+        self.assertEqual(self.runtime.get_job("cliner24", task["job_id"])["state"],
+                         "running")
+
+    def test_16_emergency_stop_blocks_new_work_but_not_results(self):
+        class Shutdown:
+            stopped = False
+
+            def is_stopped(self):
+                return self.stopped
+
+        shutdown = Shutdown()
+        self.service.shutdown = shutdown
+        self.employee()
+        task = self.create()
+        token = self.claim()["lease_token"]
+        shutdown.stopped = True
+        principal = {"project_id": "cliner24"}
+        with self.assertRaises(GatewayDenied):
+            self.service.create_task(principal, {"agent_id": "anna", "goal": "x"})
+        with self.assertRaises(GatewayDenied):
+            self.service.claim_task(principal, {"agent_id": "anna"})
+        # A task already in flight can still return its result, so the queue
+        # is not left stuck when AI is stopped.
+        done = self.service.complete_task(principal, {
+            "task_id": task["task_id"], "status": "done",
+            "lease_token": token, "result": {"ok": True}})
+        self.assertEqual(done["task"]["status"], "done")
 
     def test_14_replay_and_project_substitution_are_denied(self):
         body = {"agent_id": "anna", "goal": "replay"}

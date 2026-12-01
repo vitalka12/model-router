@@ -83,6 +83,13 @@ idempotency и routing-метаданные. Жизненный цикл job:
 settle) остаётся в `AgentExecutor` + `AgentFinanceBridge` + `FinanceController`.
 Шлюз не создаёт параллельный финансовый учёт и не резервирует деньги.
 
+Gateway-задачи помечены `source='gateway'`; внутренний `AgentExecutor`
+вызывает `claim`/`recover` с `source='internal'` по умолчанию и не может
+забрать внешнюю задачу. Если процесс упал между записью link и созданием job,
+`/v1/tasks/status` пересоздаёт job с тем же `job_id`; job без link закрывается
+как `failed`, чтобы не застревать в очереди. При недоступном или активном
+аварийном состоянии шлюз закрывается (fail closed) для создания и claim.
+
 ## Сотрудники
 
 `/v1/employees` создаёт или обновляет сотрудника в `AgentRuntime`: роль,

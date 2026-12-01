@@ -1,0 +1,46 @@
+name: linux-integration
+
+on:
+  push:
+    branches: [integration/cliner24]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  linux-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.txt
+      - name: Focused Linux integration
+        run: |
+          python -m unittest \
+            tests.test_secret_store_file \
+            tests.test_owner_ipc \
+            tests.test_integration_gateway \
+            tests.test_integration_transport \
+            tests.test_integration_client \
+            tests.test_integration_service \
+            tests.test_anthropic_compat
+      - name: Vault, Unix socket and permissions
+        run: python scripts/linux_smoke.py
+
+  full-suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests

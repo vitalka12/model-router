@@ -436,7 +436,7 @@ class AgentRuntime:
                                  (project_id, limit)).fetchall()
         return [dict(row) for row in rows]
 
-    def claim(self, project_id, agent_id, *, source=None, lease_seconds=None):
+    def claim(self, project_id, agent_id, *, source="internal", lease_seconds=None):
         project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
         if source is not None and source not in {"internal", "gateway"}:
             raise RuntimeError_("invalid source")
@@ -586,7 +586,7 @@ class AgentRuntime:
                 raise RuntimeError_("job cannot be requeued")
             self._audit(c, project_id, "system", "job_requeue", job_id, None, self._clock())
 
-    def recover(self, project_id, *, older_than=300, source=None):
+    def recover(self, project_id, *, older_than=300, source="internal"):
         project_id = _id(project_id, "project")
         if source is not None and source not in {"internal", "gateway"}:
             raise RuntimeError_("invalid source")

@@ -23,6 +23,7 @@ from src.integration_service import GatewayService
 from src.integration_transport import IntegrationEndpoint, serve_http, serve_unix_socket
 from src.provider_catalog import ProviderCatalog
 from src.router import TaskRouter
+from src.shutdown import EmergencyShutdown
 
 
 def build(db_path, integration_dir, *, rate_limit=60, window_seconds=60,
@@ -36,7 +37,8 @@ def build(db_path, integration_dir, *, rate_limit=60, window_seconds=60,
     runtime.initialize()
     service = GatewayService(
         gateway, runtime=runtime, catalog=catalog,
-        router=TaskRouter(None, finance))
+        router=TaskRouter(None, finance),
+        shutdown=EmergencyShutdown(database))
     endpoint = IntegrationEndpoint(
         gateway, rate_limit=rate_limit, window_seconds=window_seconds)
     service.register(endpoint)

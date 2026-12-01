@@ -924,3 +924,63 @@ named pipe и DPAPI не изменены. Панель запускается �
 Финальная локальная регрессия после всех блоков: 1029 тестов, 1028 успешных,
 0 ошибок, 1 прежний пропуск, 244.918 секунды. Реальные ключи, платные API,
 production и CLINER24-prod-copy не затрагивались.
+
+## 01.12.2026 — единая цепочка исполнения, Anthropic-фасад, worker и CI
+
+MODEL-ROUTER:
+- `GatewayService` больше не ведёт параллельные задачи, сотрудников и бюджет:
+  каждая внешняя задача — job `AgentRuntime`, сотрудник — агент runtime.
+  Сервис хранит только связь `task_id ↔ job_id`, idempotency и routing.
+- `AgentRuntime` получил `source`, `lease_until`, `lease_token`; claim с
+  арендой, fencing при finish, recover только просроченных lease.
+- Внешние задачи нулевые (`max_cost_kopecks=0`); платное исполнение и
+  клиентская стоимость отклоняются. Деньги остаются в FinanceController.
+- При `EmergencyShutdown` создание и claim задач запрещены, результат в
+  полёте принимается; orphan job закрывается, не застревая в очереди.
+- Проектные employee scopes отделены от scopes Agent Runtime; бюджет
+  сотрудника ≤ квоты проекта.
+- `src/anthropic_compat.py`: system, messages, tool use/results, vision,
+  JSON Schema, streaming, usage, reasoning; SSRF-фильтр для image URL.
+  Проверено локальным HTTP-имитатором OpenAI.
+- `tests/test_integration_chain.py`: подписанный loopback CLINER24-клиент →
+  задача → tool → результат → память → аналитика; имитатор провайдера →
+  Anthropic-фасад → AgentExecutor → tool → usage.
+- `.github/workflows/linux-integration.yml` + `scripts/linux_smoke.py`:
+  file-vault, права 0600/0700, Unix socket, `SO_PEERCRED`.
+- Документы: `ANTHROPIC_FACADE.md`, `INTEGRATION_SECURITY.md`.
+
+CLINER24 integration branch:
+- Режимы `disabled/shadow/canary/active`; по умолчанию disabled. canary/active
+  без разрешённого исполнения деградируют до shadow и не подменяют провайдера.
+- `app/model_router_worker.py`: claim только своих агентов, JSON-протокол
+  инструментов, lease token, никаких моделей и записи в бизнес-БД.
+- `app/model_router_tools.py`: 5 read-only инструментов со схемами, правами,
+  тайм-аутом 8 с и `confirmation=none`; без контактов/адресов.
+- `app/model_router_employees.py`: план всех 23 ролей, dry-run по умолчанию;
+  Анна получает объединение инструментов команды, иначе runtime отклоняет
+  дочерние роли.
+- `app/model_router_admin.py` и `docs/model-router-admin-api.md`: read-only
+  контракт панели; owner-действия заявлены, но недоступны без owner assertion.
+- `docs/stage2-emergency-comparison.md`: сравнение Stage 2 и GitHub, конфликты
+  и недостающие тесты; перенос не выполнялся.
+- `.github/workflows/model-router-integration.yml`: только новые тесты и
+  read-only диагностика.
+
+Ограничения: исполнение моделей через роутер не включено; canary/active
+фактически работают как shadow. Реальный Linux-прогон — только в CI. Stage 2
+не перенесён.
+
+Дополнительно проверено вручную на реальном локальном шлюзе (порт 8877, временные
+каталоги, секрет вне Git):
+- `sync(..., activate=True)` создал 23 роли; Anna — руководитель, бюджет 500.
+- CLINER24-клиент создал задачу `orders.view`, worker забрал её с lease token,
+  выполнил read-only инструмент по временной БД CLINER24, вернул результат:
+  `done`, стоимость 0, без контактов/адресов; аналитика 1 задача / 0 копеек,
+  `paid_execution=false`.
+- Внутренний `AgentExecutor` не может забрать gateway-задачу: `claim` и
+  `recover` по умолчанию работают только с `source=internal`; gateway передаёт
+  `source="gateway"` явно.
+- Восстановление после падения между записью link и созданием job: статус
+  пересоздаёт job, задача снова доступна worker'у.
+- Emergency state недоступен → шлюз закрывается (fail closed), а не пропускает
+  задачу.

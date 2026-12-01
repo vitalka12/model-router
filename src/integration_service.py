@@ -15,9 +15,9 @@ from __future__ import annotations
 from contextlib import closing
 import hashlib
 import json
+import re
 import sqlite3
 import time
-from pathlib import Path
 from uuid import uuid4
 
 from src.agent_permissions import PermissionDenied as AgentPermissionDenied
@@ -59,6 +59,15 @@ def _identifier(value, name):
     return validate(value, name)
 
 
+_TOOL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+
+
+def _tool_identifier(value, name):
+    if not isinstance(value, str) or not _TOOL_ID.fullmatch(value):
+        raise GatewayError("invalid " + name)
+    return value
+
+
 def _list(value, name, maximum=128):
     if value is None:
         return ()
@@ -79,13 +88,15 @@ def _safe_result(value):
 
 
 class GatewayService:
-    def __init__(self, gateway, *, runtime, catalog=None, router=None, clock=None):
+    def __init__(self, gateway, *, runtime, catalog=None, router=None,
+                 shutdown=None, clock=None):
         if runtime is None:
             raise GatewayError("agent runtime required")
         self.gateway = gateway
         self.runtime = runtime
         self.catalog = catalog
         self.router = router
+        self.shutdown = shutdown
         self.path = gateway.directory / DB_NAME
         self._clock = clock if callable(clock) else lambda: int(time.time())
         self.initialize()
@@ -296,6 +307,17 @@ class GatewayService:
                 "excluded_candidates": recommendation.get("excluded_candidates", []),
                 "execution_allowed": False, "paid_execution": False}
 
+    def _ensure_ai_allowed(self):
+        if self.shutdown is None:
+            return
+        try:
+            stopped = self.shutdown.is_stopped()
+        except Exception:
+            # Fail closed: an unreadable emergency state must not allow AI work.
+            raise GatewayDenied("emergency state unavailable") from None
+        if stopped:
+            raise GatewayDenied("router emergency stop")
+
     def _employee_active(self, project_id, agent_id):
         try:
             agent = self.runtime.get_agent(project_id, agent_id)
@@ -318,7 +340,7 @@ class GatewayService:
         tools = _list(body.get("tools"), "tools")
         scopes = _list(body.get("scopes"), "scopes")
         for item in models + tools:
-            _identifier(item, "model or tool id")
+            _tool_identifier(item, "model or tool id")
         for scope in scopes:
             _identifier(scope.replace(".", "_"), "scope")
             if scope in GATEWAY_SCOPES and scope not in AGENT_SCOPES:
@@ -326,6 +348,8 @@ class GatewayService:
             if scope not in AGENT_SCOPES:
                 raise GatewayError("unknown employee scope")
         budget = _integer(body.get("budget_kopecks", 0), "budget")
+        if budget > principal.get("budget_kopecks", 0):
+            raise GatewayDenied("employee budget exceeds project quota")
         expires = body.get("expires_at")
         if expires is not None:
             expires = _integer(expires, "expires at", 1)
@@ -339,7 +363,9 @@ class GatewayService:
             if existing is None:
                 ttl = None
                 if expires is not None:
-                    ttl = max(30, min(86400, expires - now))
+                    ttl = expires - now
+                    if not 30 <= ttl <= 86400:
+                        raise GatewayDenied("employee expiry must be within 30..86400 seconds")
                 agent = self.runtime.register_agent(
                     agent_id, project, role, actor="owner", parent_id=parent_id,
                     models=models, tools=tools, budget_kopecks=budget,
@@ -421,6 +447,7 @@ class GatewayService:
     def create_task(self, principal, body):
         if not isinstance(body, dict):
             raise GatewayError("invalid body")
+        self._ensure_ai_allowed()
         project = principal["project_id"]
         goal = _text(body.get("goal"), "goal", MAX_TEXT)
         agent_id = _identifier(body.get("agent_id"), "agent id")
@@ -538,6 +565,7 @@ class GatewayService:
     def claim_task(self, principal, body):
         if not isinstance(body, dict):
             raise GatewayError("invalid body")
+        self._ensure_ai_allowed()
         project = principal["project_id"]
         agent_id = _identifier(body.get("agent_id"), "agent id")
         self._employee_active(project, agent_id)
@@ -555,7 +583,14 @@ class GatewayService:
                 return {"task": None}
             link = self._link_by_job(connection, project, job["job_id"])
             if link is None:
-                self.runtime.requeue(project, job["job_id"])
+                # An orphan gateway job (link commit failed) must not starve
+                # the queue by being requeued forever.
+                try:
+                    self.runtime.finish(project, job["job_id"],
+                                        actor=job["agent_id"],
+                                        error="orphan task")
+                except RuntimeError_:
+                    pass
                 return {"task": None}
             self._audit(connection, project, "task_claim", link["task_id"], agent_id)
             return {"task": self._task(link, job), "lease_token": job["lease_token"]}
@@ -598,6 +633,14 @@ class GatewayService:
                     raise GatewayDenied("stale lease") from None
                 raise GatewayDenied("result rejected") from None
             self._audit(connection, project, "task_" + status, task_id)
+            if status == "done":
+                try:
+                    self.runtime.remember(
+                        project, "agent:" + link["agent_id"],
+                        f"task {task_id}: {str(result or '')[:400]}",
+                        actor=link["agent_id"])
+                except Exception:
+                    pass
             job = self.runtime.get_job(project, link["job_id"])
             return {"task": self._task(link, job)}
 

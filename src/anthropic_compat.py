@@ -19,8 +19,10 @@ signatures, batch API, files API.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from src.openai_compat import (
@@ -66,6 +68,30 @@ def _text_blocks(content, *, where):
     return parts
 
 
+def _external_image_url(value):
+    _require(isinstance(value, str) and value.startswith("https://"),
+             "invalid image url")
+    _require(len(value) <= 1000000, "image url too long")
+    parts = urlsplit(value)
+    _require(parts.scheme == "https" and parts.hostname, "invalid image url")
+    _require(not parts.username and not parts.password, "invalid image url")
+    host = parts.hostname.lower().rstrip(".")
+    _require(host not in {"localhost", "localhost.localdomain",
+                          "metadata.google.internal"}, "image host denied")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        # The provider fetches the URL; never allow loopback, private,
+        # link-local, reserved or unspecified targets (SSRF).
+        _require(not (address.is_private or address.is_loopback
+                      or address.is_link_local or address.is_reserved
+                      or address.is_unspecified or address.is_multicast),
+                 "image host denied")
+    return value
+
+
 def _image_part(block):
     source = block.get("source")
     _require(isinstance(source, dict), "invalid image source")
@@ -77,9 +103,7 @@ def _image_part(block):
                  "invalid image data")
         url = "data:" + source["media_type"] + ";base64," + source["data"]
     elif source.get("type") == "url":
-        _require(isinstance(source.get("url"), str)
-                 and source["url"].startswith("https://"), "invalid image url")
-        url = source["url"]
+        url = _external_image_url(source.get("url"))
     else:
         raise AnthropicCompatError("unsupported image source")
     return {"type": "image_url", "image_url": {"url": url}}
