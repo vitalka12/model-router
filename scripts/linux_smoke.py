@@ -20,6 +20,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.database import DatabaseManager
+from src.integration_gateway import IntegrationGateway, sign
+from src.integration_transport import (
+    IntegrationEndpoint, canonical_body, serve_unix_socket,
+)
 from src.owner_ipc import owner_transport_unix, serve_owner_unix
 from src.provider_catalog import ProviderCatalog
 from src.secret_store import SecretStore, default_backend
@@ -79,6 +83,62 @@ def check_owner_socket(root):
         raise errors[0]
 
 
+def check_gateway_service(root):
+    """Start the gateway on a Unix socket and complete one signed request."""
+    import socket
+    import threading
+    import time as clock
+
+    db_path = root / "gateway-router.sqlite3"
+    DatabaseManager(str(db_path)).initialize(110000)
+    gateway = IntegrationGateway(root / "integration")
+    gateway.initialize()
+    secret = "linux-gateway-" + "g" * 32
+    gateway.register("lin", "Linux", secret, scopes=("status.read",),
+                     budget_kopecks=10, memory_scope="lin:shared")
+    endpoint = IntegrationEndpoint(gateway)
+    endpoint.register("POST", "/v1/status",
+                      lambda principal, body: {"project_id": principal["project_id"]})
+    socket_path = root / "gateway" / "gateway.sock"
+    server = serve_unix_socket(endpoint, str(socket_path))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for _ in range(100):
+            if socket_path.exists():
+                break
+            clock.sleep(0.05)
+        assert socket_path.exists(), "gateway socket did not start"
+        assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(socket_path.parent.stat().st_mode) == 0o700
+        body = {}
+        _data, digest = canonical_body(body)
+        timestamp = int(clock.time())
+        nonce = "c" * 32
+        envelope = {
+            "version": 1, "project_id": "lin", "method": "POST",
+            "path": "/v1/status", "timestamp": timestamp, "nonce": nonce,
+            "body": body, "body_sha256": digest,
+            "signature": sign(secret, project_id="lin", method="POST",
+                              path="/v1/status", timestamp=timestamp,
+                              nonce=nonce, body_sha256=digest),
+        }
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(5)
+        try:
+            client.connect(str(socket_path))
+            client.sendall(json.dumps(envelope).encode("utf-8") + b"\n")
+            reply = json.loads(client.makefile("rb").readline())
+        finally:
+            client.close()
+        assert reply["status"] == 200, reply
+        assert reply["result"]["project_id"] == "lin"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
 def main():
     if os.name != "posix":
         print("linux_smoke: skipped (POSIX only)")
@@ -89,6 +149,7 @@ def main():
         if not hasattr(__import__("socket"), "AF_UNIX"):
             print("linux_smoke: Unix sockets unavailable")
             return 1
+        check_gateway_service(root)
         check_owner_socket(root)
     print("linux_smoke: ok; backend=" + default_backend())
     return 0

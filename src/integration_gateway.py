@@ -11,19 +11,21 @@ from contextlib import closing
 import hashlib
 import hmac
 import json
+import os
 import re
 import sqlite3
 import time
 from pathlib import Path
 from uuid import uuid4
 
-from src.secret_store import _dpapi
+from src.secret_store import _dpapi, _file_open, _file_seal
 
 DB_NAME = "model-router-integration.sqlite3"
 _REF = re.compile(r"[0-9a-f]{32}")
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
 _HASH = re.compile(r"[0-9a-f]{64}")
+_IS_WINDOWS = os.name == "nt"
 SCOPES = frozenset({
     "status.read", "catalog.read", "route.estimate", "task.create",
     "task.read", "task.claim", "task.result", "task.delegate",
@@ -104,7 +106,20 @@ class IntegrationGateway:
     def _secret_path(self, reference):
         if not isinstance(reference, str) or not _REF.fullmatch(reference):
             raise GatewayError("invalid secret reference")
-        return self.vault / (reference + ".dpapi")
+        suffix = ".dpapi" if _IS_WINDOWS else ".vault"
+        return self.vault / (reference + suffix)
+
+    @staticmethod
+    def _protect(data, entropy, directory):
+        if _IS_WINDOWS:
+            return _dpapi(data, entropy)
+        return _file_seal(data, entropy, directory)
+
+    @staticmethod
+    def _unprotect(data, entropy, directory):
+        if _IS_WINDOWS:
+            return _dpapi(data, entropy, True)
+        return _file_open(data, entropy, directory)
 
     def register(self, project_id, name, secret, *, scopes=(), budget_kopecks=0,
                  memory_scope="", tools=(), models=(), agents=()):
@@ -141,7 +156,7 @@ class IntegrationGateway:
         reference = uuid4().hex
         self.vault.mkdir(parents=True, exist_ok=True)
         entropy = ("MODEL-ROUTER/integration/v1/" + project_id + "/" + reference).encode()
-        encrypted = _dpapi(secret.encode("utf-8"), entropy)
+        encrypted = self._protect(secret.encode("utf-8"), entropy, self.vault)
         path = self._secret_path(reference)
         with path.open("xb") as stream:
             stream.write(encrypted)
@@ -191,7 +206,8 @@ class IntegrationGateway:
             raise GatewayDenied("service secret unavailable")
         entropy = ("MODEL-ROUTER/integration/v1/" + row["project_id"] + "/" + row["secret_reference"]).encode()
         try:
-            return _dpapi(path.read_bytes(), entropy, True).decode("utf-8")
+            return self._unprotect(path.read_bytes(), entropy,
+                                   self.vault).decode("utf-8")
         except Exception:
             raise GatewayDenied("service secret unavailable") from None
 

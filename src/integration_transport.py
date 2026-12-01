@@ -179,11 +179,20 @@ def serve_http(endpoint, *, host="127.0.0.1", port=0):
 
 
 def serve_unix_socket(endpoint, path, *, max_requests=100):
-    """Line-delimited JSON adapter for Linux/macOS."""
+    """Line-delimited JSON adapter for Linux/macOS.
+
+    The parent directory is made private (0700) and the socket 0600.
+    """
+    import os
     import socket
     import socketserver
+    from pathlib import Path
     if not hasattr(socket, "AF_UNIX"):
         raise GatewayError("Unix sockets are unavailable")
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(target.parent, 0o700)
     process = make_http_process(endpoint)
 
     class Handler(socketserver.StreamRequestHandler):
@@ -198,7 +207,20 @@ def serve_unix_socket(endpoint, path, *, max_requests=100):
     class Server(socketserver.UnixStreamServer):
         allow_reuse_address = True
 
-    return Server(path, Handler)
+        def server_close(self):
+            super().server_close()
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    server = Server(str(target), Handler)
+    if os.name != "nt":
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    return server
 
 
 def serve_named_pipe(endpoint, name, caller_sid, *, max_connections=100, ready=None):

@@ -119,6 +119,32 @@ class IntegrationGatewayTests(unittest.TestCase):
         self.assertNotEqual(first["memory_scope"], second["memory_scope"])
         self.assertEqual(second["tools"], ())
 
+    def test_09_linux_file_vault_for_project_secrets(self):
+        from unittest.mock import patch
+        from src import integration_gateway as module
+
+        with patch.object(module, "_IS_WINDOWS", False):
+            gateway = IntegrationGateway(self.directory / "linux",
+                                         clock=lambda: 1000)
+            gateway.initialize()
+            secret = "linux-secret-" + "z" * 32
+            registered = gateway.register(
+                "lin", "Linux", secret, scopes=("status.read",),
+                budget_kopecks=10, memory_scope="lin:shared")
+            path = gateway.vault / (registered["secret_reference"] + ".vault")
+            self.assertTrue(path.is_file())
+            self.assertNotIn(secret.encode(), path.read_bytes())
+            authorized = gateway.authorize(
+                "lin", method="POST", path="/v1/status", timestamp=1000,
+                nonce="9" * 32, body_sha256="a" * 64,
+                signature=sign(secret, project_id="lin", method="POST",
+                               path="/v1/status", timestamp=1000,
+                               nonce="9" * 32, body_sha256="a" * 64),
+                required_scope="status.read")
+            self.assertTrue(authorized["allowed"])
+            gateway.revoke("lin")
+            self.assertFalse(path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
