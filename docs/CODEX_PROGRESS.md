@@ -1034,3 +1034,33 @@ API, production, CLINER24-prod-copy, main и develop не изменялись.
 focused job — успешны на Ubuntu 24.04. Полный Linux-набор содержит
 Windows-only панельные/MCP/owner-pipe тесты и не является блокирующим
 (`continue-on-error`).
+
+## 01.12.2026 — release candidate hardening
+
+- ModelPolicy: auto/manual, primary/fallback order, TaskRouter/Classifier,
+  capabilities, provider allowlist, local models, max cost, cooldown, upward
+  L1–L5 escalation. Ordered models and policy persisted in Agent Runtime;
+  gateway accepts `model_policy`; real runner uses the selector. Uncertain
+  paid results are never retried automatically.
+- Agent Runtime/Executor: policy fields, ordered model grants, source=router,
+  tool requests, timeout recovery, self-grant denial.
+- Guardian: budget/cost spikes, loops, repeated goals, temp-agent abuse,
+  delegation depth, uncertain finance, systematic errors, notifications;
+  panel section `/activity/guardian`; owner IPC `guardian.check`.
+- Panel: fixed providers table, Timeweb/Guardian wiring, paid status,
+  section error logging, synthetic executor start/stop and project/employee
+  forms verified in headless Edge on an isolated DB copy.
+- Security: remote image URLs disabled by default (base64 only); optional
+  resolver/DNS checks retained; tool/model results marked untrusted.
+- CLINER24: worker handles tool requests; 12 read-only tools + 5 synthetic
+  R2–R4 with confirmation/idempotency; model policy fields; company map.
+- Linux CI: required suite expanded (runtime, executor, finance, approval,
+  owner IPC, worker/tool bridge, policy, assertion, guardian, acceptance,
+  gateway, chain, anthropic). Windows-only tests guarded, not removed.
+  GitHub Actions: linux-smoke success; CLINER24 focused and media-ffmpeg
+  jobs success.
+- Stage 2 branch `stage2/emergency-import`: core emergency controller,
+  tables, admin/context and tests transferred; gate wiring remains pending.
+
+Финальная локальная регрессия MODEL-ROUTER: 1093 теста, 1092 успешных,
+0 ошибок, 1 прежний пропуск, 294.345 секунды.
