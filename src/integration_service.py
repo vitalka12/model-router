@@ -201,43 +201,6 @@ class GatewayService:
                              ensure_ascii=False).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
-    def _idempotent(self, principal, path, body, idempotency_key, action):
-        if idempotency_key is None:
-            return None, None
-        key = _text(idempotency_key, "idempotency key", 128)
-        digest = self._request_hash(body)
-        project = principal["project_id"]
-
-        def existing():
-            with closing(self._connect()) as connection:
-                return connection.execute(
-                    "SELECT path,request_hash,response_json FROM idempotency "
-                    "WHERE project_id=? AND idempotency_key=?", (project, key),
-                ).fetchone()
-
-        row = existing()
-        if row is not None:
-            if row["path"] != path or row["request_hash"] != digest:
-                raise GatewayDenied("idempotency conflict")
-            return json.loads(row["response_json"]), key
-        response = action()
-        try:
-            with closing(self._connect()) as connection, connection:
-                connection.execute("BEGIN IMMEDIATE")
-                connection.execute(
-                    "INSERT INTO idempotency(project_id,idempotency_key,path,request_hash,"
-                    "response_json,created_at) VALUES(?,?,?,?,?,?)",
-                    (project, key, path, digest,
-                     json.dumps(response, ensure_ascii=False, sort_keys=True), self._clock()),
-                )
-                self._audit(connection, project, "idempotent_replay_store", key)
-            return response, key
-        except sqlite3.IntegrityError:
-            row = existing()
-            if row is None or row["path"] != path or row["request_hash"] != digest:
-                raise GatewayDenied("idempotency conflict") from None
-            return json.loads(row["response_json"]), key
-
     def status(self, principal, body=None):
         project = principal["project_id"]
         with closing(self._connect()) as connection:
@@ -442,11 +405,23 @@ class GatewayService:
             parent = _identifier(parent, "parent task id")
         max_cost = _integer(body.get("max_cost_kopecks", 0), "max cost")
         idem = body.get("idempotency_key")
-
-        def action():
-            now = self._clock()
+        idem_key = _text(idem, "idempotency key", 128) if idem is not None else None
+        digest = self._request_hash(body)
+        routing = self._routing({**body, "goal": goal})
+        now = self._clock()
+        task_id = "gw-" + uuid4().hex
+        try:
             with closing(self._connect()) as connection, connection:
                 connection.execute("BEGIN IMMEDIATE")
+                if idem_key is not None:
+                    saved = connection.execute(
+                        "SELECT path,request_hash,response_json FROM idempotency "
+                        "WHERE project_id=? AND idempotency_key=?",
+                        (project, idem_key)).fetchone()
+                    if saved is not None:
+                        if saved["path"] != "/v1/tasks" or saved["request_hash"] != digest:
+                            raise GatewayDenied("idempotency conflict")
+                        return json.loads(saved["response_json"])
                 employee = connection.execute(
                     "SELECT * FROM employees WHERE project_id=? AND agent_id=?",
                     (project, agent_id)).fetchone()
@@ -458,8 +433,6 @@ class GatewayService:
                         (parent, project)).fetchone()
                     if parent_row is None:
                         raise GatewayDenied("parent task not found")
-                routing = self._routing({**body, "goal": goal})
-                task_id = "gw-" + uuid4().hex
                 connection.execute(
                     """INSERT INTO tasks(task_id,project_id,external_id,agent_id,
                          parent_task_id,goal,status,priority,max_cost_kopecks,
@@ -472,15 +445,28 @@ class GatewayService:
                 self._audit(connection, project, "task_create", task_id, agent_id)
                 row = connection.execute(
                     "SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-            item = self._task(row)
-            return {"task": item, "idempotency_key": idem}
-
-        result, key = self._idempotent(principal, "/v1/tasks", body, idem, action)
-        if result is None:
-            result = action()
-        if key is not None:
-            result = {**result, "idempotency_key": key}
-        return result
+                response = {"task": self._task(row), "idempotency_key": idem_key}
+                if idem_key is not None:
+                    connection.execute(
+                        "INSERT INTO idempotency(project_id,idempotency_key,path,"
+                        "request_hash,response_json,created_at) VALUES(?,?,?,?,?,?)",
+                        (project, idem_key, "/v1/tasks", digest,
+                         json.dumps(response, ensure_ascii=False, sort_keys=True),
+                         now),
+                    )
+                    self._audit(connection, project, "idempotent_replay_store", idem_key)
+                return response
+        except sqlite3.IntegrityError:
+            if idem_key is None:
+                raise GatewayError("task conflict") from None
+            with closing(self._connect()) as connection:
+                saved = connection.execute(
+                    "SELECT path,request_hash,response_json FROM idempotency "
+                    "WHERE project_id=? AND idempotency_key=?",
+                    (project, idem_key)).fetchone()
+            if saved is None or saved["path"] != "/v1/tasks" or saved["request_hash"] != digest:
+                raise GatewayDenied("idempotency conflict") from None
+            return json.loads(saved["response_json"])
 
     def task_status(self, principal, body):
         task_id = _identifier((body or {}).get("task_id"), "task id")
