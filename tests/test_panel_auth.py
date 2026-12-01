@@ -277,7 +277,7 @@ class TestPanelAuth(unittest.TestCase):
                   "scopes": "status.read,task.create", "tools": "crm",
                   "models": "model-a", "agents": "agent-a", "budget": "500",
                   "memory": "site-a:private", "confirmed": "1"},
-            headers={"Origin": ORIGIN}, follow_redirects=False,
+            headers={"Origin": ORIGIN}, follow_redirects=True,
         )
         self.assertEqual(response.status_code, 200)
         self.assertIn("Сервисный секрет создан", response.text)
@@ -286,10 +286,18 @@ class TestPanelAuth(unittest.TestCase):
         rotated = self.client.post(
             "/activity/projects/rotate",
             data={"csrf_token": token, "project_id": "site-a", "confirmed": "1"},
-            headers={"Origin": ORIGIN}, follow_redirects=False,
+            headers={"Origin": ORIGIN}, follow_redirects=True,
         )
         self.assertEqual(rotated.status_code, 200)
         self.assertIn("Сервисный секрет создан", rotated.text)
+        page = self.client.get("/activity/projects")
+        self.assertIn("/activity/projects/check?project_id=site-a", page.text)
+        self.assertIn("/activity/projects/budget?project_id=site-a", page.text)
+        self.assertNotIn("Сервисный секрет создан", page.text)  # shown once
+        self.assertEqual(self.client.get(
+            "/activity/projects/check?project_id=site-a").status_code, 200)
+        self.assertEqual(self.client.get(
+            "/activity/projects/budget?project_id=site-a").status_code, 200)
         token = self.csrf("/activity/projects")
         revoked = self.client.post(
             "/activity/projects/state",

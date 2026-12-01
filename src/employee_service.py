@@ -63,6 +63,14 @@ class EmployeeService:
         messages = [_message_view(row) for row in self.runtime.list_messages(project_id, limit=50)]
         messages.reverse()
         memory = self.runtime.list_memory(project_id)[:20]
+        stats = self.runtime.usage(project_id)
+        for item in stats:
+            agent = by_id.get(item["agent_id"])
+            item["budget_kopecks"] = agent["budget_kopecks"] if agent else 0
+            item["remaining_kopecks"] = max(
+                0, item["budget_kopecks"] - (agent["spent_kopecks"] if agent else 0))
+        budget_total = sum(agent["budget_kopecks"] for agent in agents)
+        spent_total = sum(agent["spent_kopecks"] for agent in agents)
         return {
             "project_id": project_id,
             "agents": agents,
@@ -73,7 +81,13 @@ class EmployeeService:
             "delegations": delegations,
             "tool_history": tools,
             "results": [job for job in jobs if job["state"] == "done"],
-            "stats": self.runtime.usage(project_id),
+            "stats": stats,
+            "summary": [
+                ("Бюджет сотрудников, коп.", budget_total),
+                ("Потрачено, коп.", spent_total),
+                ("Остаток, коп.", max(0, budget_total - spent_total)),
+                ("Активных сотрудников", sum(1 for a in agents if a["active"])),
+            ],
             "model_stats": self.runtime.usage_by_model(project_id),
             "parallel": self.runtime.get_parallel(project_id),
             "max_parallel": self.runtime.max_parallel,

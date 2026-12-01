@@ -139,9 +139,10 @@ class DashboardService:
                     ("Доступно", format_money(budget["available_kopecks"])),
                     ("Финансовая блокировка", "Активна" if budget["financial_lock_active"] else "Не активна"),
                 ],
-                "columns": ("Дата (Москва)", "Операция", "Результат", "Проводки"),
+                "columns": ("ID операции", "Дата (Москва)", "Операция", "Результат", "Проводки"),
                 "rows": [
-                    (op["financial_date_msk"], op["operation_type"], op["result_code"],
+                    (op["operation_id"], op["financial_date_msk"], op["operation_type"],
+                     op["result_code"],
                      ", ".join(format_money(tx["amount_kopecks"]) for tx in op["transactions"]))
                     for op in operations
                 ],

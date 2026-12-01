@@ -236,6 +236,8 @@
                     <td>{{ project.budget_kopecks }}</td>
                     <td>{{ project.memory_scope }}</td>
                     <td>
+                        <a href="/activity/projects/check?project_id={{ project.project_id | urlencode }}">Связь</a>
+                        <a href="/activity/projects/budget?project_id={{ project.project_id | urlencode }}">Бюджет</a>
                         <form method="post" action="/activity/projects/state">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="hidden" name="project_id" value="{{ project.project_id }}">
@@ -395,6 +397,7 @@
         </section>
         <section class="notice">
             <h2>Чаты</h2>
+            <p><a href="/activity/employees/chat?project_id={{ view.project_id | urlencode }}">Диагностика сообщений (JSON)</a></p>
             <form method="post" action="/activity/employees/message">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="project_id" value="{{ view.project_id }}">
@@ -441,6 +444,7 @@
         </section>
         <section class="notice">
             <h2>Память</h2>
+            <p><a href="/activity/employees/memory/list?project_id={{ view.project_id | urlencode }}">Диагностика памяти (JSON)</a></p>
             <form method="post" action="/activity/employees/memory/save">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="project_id" value="{{ view.project_id }}">
@@ -489,7 +493,7 @@
             <h2>Расходы и токены</h2>
             {% if view.stats %}
             <table>
-                <thead><tr><th>Сотрудник</th><th>Задач</th><th>Успешно</th><th>Ошибок</th><th>Расход, коп.</th><th>Токены</th></tr></thead>
+                <thead><tr><th>Сотрудник</th><th>Задач</th><th>Успешно</th><th>Ошибок</th><th>Расход, коп.</th><th>Бюджет, коп.</th><th>Остаток, коп.</th><th>Токены</th></tr></thead>
                 <tbody>
                 {% for item in view.stats %}
                 <tr>
@@ -498,6 +502,8 @@
                     <td>{{ item.done }}</td>
                     <td>{{ item.failed }}</td>
                     <td>{{ item.cost_kopecks }}</td>
+                    <td>{{ item.budget_kopecks }}</td>
+                    <td>{{ item.remaining_kopecks }}</td>
                     <td>{{ item.tokens if item.tokens is not none else "н/д" }}</td>
                 </tr>
                 {% endfor %}
@@ -610,6 +616,10 @@
                     <tr><th>Runner dir</th><td>{{ view.runner_dir }}</td></tr>
                 </tbody>
             </table>
+            {% set running = view.live or view.status == "starting" %}
+            {% if running %}
+            <p>Исполнитель {{ "останавливается" if view.status == "stopping" else "работает" }}. Запуск недоступен, пока он не остановлен.</p>
+            {% else %}
             <form method="post" action="/activity/executor/start">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <label>Проект <input name="project_id" value="{{ view.project_id }}" maxlength="128" required></label>
@@ -622,6 +632,8 @@
                 <input type="hidden" name="confirmed" value="1">
                 <button type="submit">Запустить</button>
             </form>
+            {% endif %}
+            {% if view.live or view.stale %}
             <form method="post" action="/activity/executor/restart">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="project_id" value="{{ view.project_id }}">
@@ -634,11 +646,14 @@
                 <input type="hidden" name="confirmed" value="1">
                 <button type="submit">Перезапустить</button>
             </form>
+            {% endif %}
+            {% if running %}
             <form method="post" action="/activity/executor/stop">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="confirmed" value="1">
                 <button type="submit">Остановить</button>
             </form>
+            {% endif %}
             <form method="post" action="/activity/executor/auto">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="confirmed" value="1">
@@ -790,6 +805,8 @@
                 <tbody>
                 {% for row in view.rows %}<tr>{% for value in row %}<td>{% if current == "approvals" and loop.first %}
                     <a href="/activity/approvals/detail?approval_id={{ value | urlencode }}">{{ value }}</a>
+                    {% elif current == "finance" and loop.first %}
+                    <a href="/activity/finance/operation?operation_id={{ value | urlencode }}" title="Диагностика операции">{{ value }}</a>
                     {% else %}{{ value if value is not none else "—" }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
                 </tbody>
             </table>

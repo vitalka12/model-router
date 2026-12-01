@@ -102,7 +102,7 @@ class PanelRunnerTests(unittest.TestCase):
             "scopes": "status.read,catalog.read,route.estimate,task.create,task.read,memory.read,analytics.read",
             "tools": "crm", "models": "m1", "agents": "anna", "budget": "1000",
             "memory": "cliner24:shared", "confirmed": "1",
-        })
+        }, follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertIn("cliner24", response.text)
         a = self.post("/activity/employees/create", {
@@ -157,6 +157,10 @@ class PanelRunnerTests(unittest.TestCase):
                                   if self.runner.status()["live"] else None))
         self.assertIn(live["status"], {"running", "blocked"})
         self.assertEqual(live["mode"], "synthetic")
+        page = self.client.get("/activity/executor")
+        self.assertNotIn('action="/activity/executor/start"', page.text)
+        self.assertIn('action="/activity/executor/stop"', page.text)
+        self.assertIn('action="/activity/executor/restart"', page.text)
         duplicate = self.post("/activity/executor/start", {
             "project_id": "cliner24", "auto_recover": "1",
             "mode": "synthetic", "confirmed": "1",

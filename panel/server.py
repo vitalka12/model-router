@@ -376,6 +376,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         view = {}
         status = 200
         flash = ""
+        new_secret = ""
         try:
             if section == "settings":
                 settings_view = await run_in_threadpool(finance.settings_view)
@@ -393,6 +394,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 ]
             elif section == "projects":
                 view = await run_in_threadpool(app.state.projects.status)
+                new_secret = owner.consume_project_secret(
+                    request.cookies.get(COOKIE_NAME))
+                flash = {
+                    "created": "Проект создан. Скопируйте секрет: повторно он не показывается.",
+                    "rotated": "Секрет заменён. Скопируйте новый: старый больше не действует.",
+                }.get(request.query_params.get("flash", ""), "")
             elif section == "employees":
                 project = request.query_params.get("project", "cliner24")
                 view = await run_in_threadpool(app.state.employees.status, project)
@@ -471,7 +478,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         return HTMLResponse(templates.get_template("activity.html").render(
             title=panel_sections[section], sections=panel_sections, current=section,
             csrf_token=session.csrf_token, view=view, flash=flash,
-            unavailable=status == 503,
+            new_secret=new_secret, unavailable=status == 503,
         ), status_code=status)
 
     @app.get("/providers", response_class=HTMLResponse)
@@ -1658,14 +1665,29 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 budget_kopecks=parse_integer(form["budget"], 0, MAX_SQLITE_INTEGER),
                 memory_scope=form["memory"],
             )
-            view = await run_in_threadpool(app.state.projects.status)
-            return await projects_page(session, view, result["secret"])
+            owner.set_project_secret(token, result["secret"])
         except FormSizeError:
-            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
-        except (CatalogValidationError, GatewayError, ValueError):
-            return HTMLResponse("Некорректные параметры проекта.", status_code=400)
+            return panel_error("Превышен допустимый размер запроса.", status_code=413,
+                               title="Проект не создан", back_url="/activity/projects",
+                               back_label="К проектам")
+        except CatalogValidationError as error:
+            return panel_error("Проект не создан: " + str(error)[:200]
+                               + ". Проверьте поля и подтверждение.",
+                               status_code=400, title="Проект не создан",
+                               back_url="/activity/projects", back_label="К проектам")
+        except GatewayError as error:
+            return panel_error("Проект не создан: " + str(error)[:200],
+                               status_code=400, title="Проект не создан",
+                               back_url="/activity/projects", back_label="К проектам")
+        except ValueError:
+            return panel_error("Проект не создан: некорректные параметры (ID, бюджет или scope).",
+                               status_code=400, title="Проект не создан",
+                               back_url="/activity/projects", back_label="К проектам")
         except Exception:
-            return HTMLResponse("Шлюз проектов недоступен.", status_code=503)
+            return panel_error("Шлюз проектов недоступен: owner-канал не ответил.",
+                               status_code=503, title="Проект не создан",
+                               back_url="/activity/projects", back_label="К проектам")
+        return RedirectResponse("/activity/projects?flash=created", status_code=303)
 
     @app.post("/activity/projects/rotate")
     async def project_rotate(request: Request):
@@ -1680,14 +1702,29 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             if form["confirmed"] != "1":
                 raise CatalogValidationError("Confirmation required")
             result = await run_in_threadpool(app.state.projects.rotate, form["project_id"])
-            view = await run_in_threadpool(app.state.projects.status)
-            return await projects_page(session, view, result["secret"])
+            owner.set_project_secret(token, result["secret"])
         except FormSizeError:
-            return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
-        except (CatalogValidationError, GatewayError, ValueError):
-            return HTMLResponse("Некорректный проект.", status_code=400)
+            return panel_error("Превышен допустимый размер запроса.", status_code=413,
+                               title="Секрет не заменён", back_url="/activity/projects",
+                               back_label="К проектам")
+        except CatalogValidationError as error:
+            return panel_error("Секрет не заменён: " + str(error)[:200]
+                               + ". Подтвердите операцию.",
+                               status_code=400, title="Секрет не заменён",
+                               back_url="/activity/projects", back_label="К проектам")
+        except GatewayError as error:
+            return panel_error("Секрет не заменён: " + str(error)[:200],
+                               status_code=400, title="Секрет не заменён",
+                               back_url="/activity/projects", back_label="К проектам")
+        except ValueError:
+            return panel_error("Секрет не заменён: некорректный ID проекта.",
+                               status_code=400, title="Секрет не заменён",
+                               back_url="/activity/projects", back_label="К проектам")
         except Exception:
-            return HTMLResponse("Шлюз проектов недоступен.", status_code=503)
+            return panel_error("Шлюз проектов недоступен: owner-канал не ответил.",
+                               status_code=503, title="Секрет не заменён",
+                               back_url="/activity/projects", back_label="К проектам")
+        return RedirectResponse("/activity/projects?flash=rotated", status_code=303)
 
     @app.post("/activity/projects/state")
     async def project_state(request: Request):
@@ -1716,6 +1753,86 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         except Exception:
             return HTMLResponse("Шлюз проектов недоступен.", status_code=503)
         return RedirectResponse("/activity/projects", status_code=303)
+
+    def _diagnostic_id(request, name="project_id"):
+        value = request.query_params.get(name, "")
+        if not value or len(value) > 128:
+            raise CatalogValidationError("Invalid identifier")
+        return value
+
+    @app.get("/activity/projects/check")
+    async def project_check(request: Request):
+        if owner.get_session(request.cookies.get(COOKIE_NAME)) is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            project_id = _diagnostic_id(request)
+            return JSONResponse(await run_in_threadpool(
+                app.state.projects.check, project_id))
+        except (CatalogValidationError, ValueError):
+            return panel_error("Некорректный ID проекта.", status_code=400,
+                               title="Проверка недоступна",
+                               back_url="/activity/projects", back_label="К проектам")
+        except Exception:
+            return panel_error("Проект не найден или owner-канал недоступен.",
+                               status_code=404, title="Проверка недоступна",
+                               back_url="/activity/projects", back_label="К проектам")
+
+    @app.get("/activity/projects/budget")
+    async def project_budget(request: Request):
+        if owner.get_session(request.cookies.get(COOKIE_NAME)) is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            project_id = _diagnostic_id(request)
+            return JSONResponse(await run_in_threadpool(
+                app.state.projects.budget, project_id))
+        except (CatalogValidationError, ValueError):
+            return panel_error("Некорректный ID проекта.", status_code=400,
+                               title="Бюджет недоступен",
+                               back_url="/activity/projects", back_label="К проектам")
+        except Exception:
+            return panel_error("Проект не найден или owner-канал недоступен.",
+                               status_code=404, title="Бюджет недоступен",
+                               back_url="/activity/projects", back_label="К проектам")
+
+    @app.get("/activity/employees/memory/list")
+    async def employee_memory_list(request: Request):
+        if owner.get_session(request.cookies.get(COOKIE_NAME)) is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            project_id = _diagnostic_id(request)
+            scope = request.query_params.get("scope", "") or None
+            if scope is not None and len(scope) > 128:
+                raise CatalogValidationError("Invalid scope")
+            return JSONResponse({"memory": await run_in_threadpool(
+                app.state.employees.memory_list, project_id, scope)})
+        except (CatalogValidationError, ValueError):
+            return panel_error("Некорректные параметры памяти.", status_code=400,
+                               title="Память недоступна",
+                               back_url="/activity/employees", back_label="К сотрудникам")
+        except Exception:
+            return panel_error("Память сотрудников недоступна: owner-канал не ответил.",
+                               status_code=503, title="Память недоступна",
+                               back_url="/activity/employees", back_label="К сотрудникам")
+
+    @app.get("/activity/employees/chat")
+    async def employee_chat(request: Request):
+        if owner.get_session(request.cookies.get(COOKIE_NAME)) is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            project_id = _diagnostic_id(request)
+            agent_id = request.query_params.get("agent_id", "") or None
+            if agent_id is not None and len(agent_id) > 128:
+                raise CatalogValidationError("Invalid agent")
+            return JSONResponse({"messages": await run_in_threadpool(
+                app.state.employees.chat, project_id, agent_id)})
+        except (CatalogValidationError, ValueError):
+            return panel_error("Некорректные параметры чата.", status_code=400,
+                               title="Чат недоступен",
+                               back_url="/activity/employees", back_label="К сотрудникам")
+        except Exception:
+            return panel_error("Сообщения сотрудников недоступны: owner-канал не ответил.",
+                               status_code=503, title="Чат недоступен",
+                               back_url="/activity/employees", back_label="К сотрудникам")
 
     def network_targets(value):
         if not isinstance(value, str) or len(value) > 2048:

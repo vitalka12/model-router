@@ -41,6 +41,7 @@ class Session:
     last_seen: float
     csrf_token: str
     flash_message: str = ""
+    project_secret: str = ""
     resume_confirmation: tuple[str, int, float] | None = None
 
 
@@ -231,6 +232,28 @@ class OwnerAuth:
 
             session.flash_message = message
             return True
+
+    def set_project_secret(self, token, secret):
+        """Keep a newly issued project secret for one redirect, never in the URL."""
+        if not isinstance(token, str) or not isinstance(secret, str) or not secret:
+            return False
+        with self.lock:
+            session = self.get_session(token)
+            if session is None:
+                return False
+            session.project_secret = secret
+            return True
+
+    def consume_project_secret(self, token):
+        if not isinstance(token, str):
+            return ""
+        with self.lock:
+            session = self.get_session(token)
+            if session is None:
+                return ""
+            secret = session.project_secret
+            session.project_secret = ""
+            return secret
 
     def consume_flash(self, token):
         if not isinstance(token, str):

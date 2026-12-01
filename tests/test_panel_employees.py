@@ -121,6 +121,22 @@ class PanelEmployeeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("роль", response.text.lower())
 
+    def test_04_diagnostics_links_and_json_are_available(self):
+        self.create_anna()
+        page = self.client.get("/activity/employees?project=cliner24")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("/activity/employees/memory/list?project_id=cliner24",
+                      page.text)
+        self.assertIn("/activity/employees/chat?project_id=cliner24", page.text)
+        self.assertIn("Бюджет сотрудников", page.text)
+        memory = self.client.get(
+            "/activity/employees/memory/list?project_id=cliner24")
+        self.assertEqual(memory.status_code, 200)
+        self.assertEqual(memory.json(), {"memory": []})
+        chat = self.client.get("/activity/employees/chat?project_id=cliner24")
+        self.assertEqual(chat.status_code, 200)
+        self.assertIn("messages", chat.json())
+
     def test_03_unexpected_error_names_safe_class(self):
         class Broken:
             def create(self, *args, **kwargs):
