@@ -10,6 +10,16 @@ class SelectionTests(unittest.TestCase):
         self.cat.set_verified('provider','p',True); self.cat.set_verified('model','m',True)
     def select(self, tokens=(10,5,0,0,0), **kw): return self.cat.select_candidates('L1',tokens,**kw)
     def test_unknown(self): self.assertEqual(self.select()['rejected'][0]['reason'],'unknown_or_invalid_cost')
+    def test_estimate_keeps_token_categories_disjoint(self):
+        self.cat.set_tariff('m', (10, 20, 30, 40, 50), '1')
+        # Rates are per thousand tokens; input, output, cache read, cache write and
+        # reasoning are billed separately.
+        million = 1_000_000
+        self.assertEqual(self.cat.estimate('m', (million,) * 5)['max_cost_kopecks'], 150_000)
+        # Reasoning is not folded into output twice.
+        self.assertEqual(
+            self.cat.estimate('m', (0, million, 0, 0, million))['max_cost_kopecks'], 70_000)
+
     def test_free(self):
         self.cat.set_tariff('m',[0]*5); r=self.select(capabilities=['text']); self.assertEqual(r['candidates'][0]['model_id'],'m'); self.assertFalse(r['execution_allowed'])
     def test_paid(self):

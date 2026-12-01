@@ -67,6 +67,25 @@ class ExecutorFinanceTests(unittest.TestCase):
         self.assertEqual(done["cost_kopecks"], 10)
         self.assertEqual(self.bridge.state("cliner24", self.job["job_id"]), "settled")
 
+    def test_employee_cannot_approve_its_own_spend(self):
+        """Only the owner-facing gateway can decide; the runtime and Anna expose no approval path."""
+        executor = AgentExecutor(
+            self.runtime, lambda *_: {"text": "never", "cost_kopecks": 10},
+            financial=self.bridge, provisioner=self.provisioner,
+            cost_estimator=lambda *_: 100,
+        )
+        for _ in range(3):  # repeated attempts cannot move a waiting job
+            self.assertIsNone(executor.run_once("cliner24", "anna"))
+        self.assertEqual(self.runtime.get_job("cliner24", self.job["job_id"])["state"],
+                         "waiting")
+        self.assertEqual(self.gateway.get_approval_status(self.approval)["status"],
+                         "pending")
+        for name in ("approve", "decide", "confirm_spending", "set_budget"):
+            self.assertFalse(hasattr(self.runtime, name))
+        from src.agent_toolbox import TEAM_TOOL_NAMES
+
+        self.assertFalse({"approve", "decide", "confirm_spending"} & set(TEAM_TOOL_NAMES))
+
 
     def test_step_budget_cannot_exceed_approval(self):
         executor = AgentExecutor(

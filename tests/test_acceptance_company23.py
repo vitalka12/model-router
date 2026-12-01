@@ -236,6 +236,8 @@ class CompanyAcceptanceTests(unittest.TestCase):
         report = self.anna.report_owner(PROJECT)
         self.assertEqual(report["agents"], 23)
         self.assertGreaterEqual(report["done"], 3)
+        # The owner report aggregates spend of subordinates, not only Anna.
+        self.assertGreaterEqual(report["spent_kopecks"], 6)
 
     def test_temporary_helper_lifecycle(self):
         self.anna.create_temp_agent(
