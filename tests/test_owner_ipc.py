@@ -54,6 +54,18 @@ class OwnerIPCTests(unittest.TestCase):
             client.set_daily_limit(day, 110000, 80000)
         self.assertEqual(client.get_budget()["limit_kopecks"], 90000)
 
+    def test_employee_domain_errors_survive_owner_channel(self):
+        from src.agent_runtime import AgentConflictError, AgentRoleError
+        employees = OwnerClient(self.service.handle_packet).group("employees")
+        created = employees.create("cliner24", "anna", "Главный ИИ-диспетчер CLINER24.RU",
+                                   models=["deepseek-flash"], budget_kopecks=500)
+        self.assertEqual(created["role"], "Главный ИИ-диспетчер CLINER24.RU")
+        self.assertEqual(created["models"], ["deepseek-flash"])
+        with self.assertRaises(AgentConflictError):
+            employees.create("cliner24", "anna", "Повтор")
+        with self.assertRaises(AgentRoleError):
+            employees.create("cliner24", "other", " ")
+
     def test_employee_and_timeweb_owner_commands(self):
         client = OwnerClient(self.service.handle_packet)
         employees = client.group("employees")

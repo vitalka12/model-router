@@ -240,8 +240,11 @@ class AgentExecutor:
                 except Exception:
                     pass
             try:
+                from src.approval import ApprovalConflict
+                code = ("approval_finance_blocked" if isinstance(error, ApprovalConflict)
+                        else type(error).__name__)
                 return self.runtime.finish(project_id, job["job_id"], actor=agent_id,
-                                           error=type(error).__name__)
+                                           error=code)
             except Exception:
                 return None
 

@@ -15,6 +15,12 @@ from panel.catalog_management import (
     CatalogStaleError, CatalogValidationError,
 )
 from src.agent_mailbox import MailboxError
+from src.agent_permissions import PermissionDenied
+from src.agent_runtime import (
+    AgentBudgetError, AgentConflictError, AgentLimitError, AgentListError,
+    AgentNotFoundError, AgentParentError, AgentRoleError, AgentTtlError,
+    RuntimeError_,
+)
 from src.integration_gateway import GatewayError
 from src.key_import import (
     KeyAlreadyPresent, KeyFormatError, KeyImportError, KeyProviderMissing,
@@ -81,6 +87,10 @@ _ERRORS = {
                                   RunnerServiceError, RunnerAlreadyRunning,
                                   RunnerLockHeld, RunnerSpawnFailed,
                                   RunnerRestartTimeout, KeyError,
+                                  RuntimeError_, AgentRoleError, AgentListError,
+                                  AgentBudgetError, AgentTtlError, AgentLimitError,
+                                  AgentParentError, AgentConflictError,
+                                  AgentNotFoundError, PermissionDenied,
                                   TypeError, ValueError)
 }
 

@@ -2,7 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.agent_runtime import AgentRuntime, RuntimeError_
+from src.agent_runtime import (
+    AgentConflictError, AgentRoleError, AgentRuntime, RuntimeError_,
+)
 
 
 class AgentRuntimeTests(unittest.TestCase):
@@ -65,6 +67,20 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertTrue(child["temporary"])
         with self.assertRaises(RuntimeError_):
             self.runtime.submit("other", "temp", "work")
+
+    def test_06_human_readable_role_is_accepted(self):
+        agent = self.runtime.register_agent(
+            "dispatch", "cliner24", "Главный ИИ-диспетчер CLINER24.RU",
+            models=("m1",), budget_kopecks=500,
+        )
+        self.assertEqual(agent["role"], "Главный ИИ-диспетчер CLINER24.RU")
+        self.assertEqual(agent["budget_kopecks"], 500)
+        for role in ("", "   ", "bad\nrole", "x" * 129, None):
+            with self.subTest(role=role):
+                with self.assertRaises(AgentRoleError):
+                    self.runtime.register_agent("badrole", "cliner24", role)
+        with self.assertRaises(AgentConflictError):
+            self.runtime.register_agent("dispatch", "cliner24", "Повтор")
 
     def test_05_temporary_expiry_and_actions(self):
         self.runtime.register_agent("temp", "cliner24", "agent", actor="anna", parent_id="anna",

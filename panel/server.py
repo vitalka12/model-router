@@ -1,4 +1,5 @@
 ﻿from pathlib import Path
+import re
 import secrets
 
 import uvicorn
@@ -32,6 +33,11 @@ from panel.catalog_forms import (
 )
 
 from src.agent_mailbox import MailboxError
+from src.agent_permissions import PermissionDenied
+from src.agent_runtime import (
+    AgentBudgetError, AgentConflictError, AgentLimitError, AgentListError,
+    AgentNotFoundError, AgentParentError, AgentRoleError, AgentTtlError,
+)
 from src.integration_gateway import GatewayError
 from src.key_import import KeyImportError, describe_key_error
 from src.mcp_installer import InstallerError
@@ -167,6 +173,36 @@ async def error_page_middleware(request, call_next):
     return panel_error(message.strip()[:500], status_code=response.status_code,
                        title="Ошибка панели", back_url=back_url,
                        back_label="Назад")
+
+
+EMPLOYEE_ERRORS = (
+    AgentConflictError, AgentParentError, AgentNotFoundError, AgentRoleError,
+    AgentListError, AgentBudgetError, AgentTtlError, AgentLimitError,
+    PermissionDenied,
+)
+
+_EMPLOYEE_MESSAGES = (
+    (AgentConflictError, 409, "Сотрудник с таким ID уже существует."),
+    (AgentParentError, 400, "Руководитель не найден, отключён или превышает допустимые полномочия, модели или бюджет."),
+    (AgentNotFoundError, 404, "Сотрудник не найден в этом проекте."),
+    (AgentRoleError, 400, "Некорректная роль: нужен текст без управляющих символов, не более 128 символов."),
+    (AgentListError, 400, "Некорректные модели или инструменты: только идентификаторы через запятую."),
+    (AgentBudgetError, 400, "Некорректный бюджет сотрудника: целые копейки, не меньше уже израсходованного."),
+    (AgentTtlError, 400, "Некорректный TTL: от 30 до 86400 секунд."),
+    (AgentLimitError, 400, "Некорректные лимиты шагов, вызовов, времени или токенов."),
+    (PermissionDenied, 403, "Недостаточно полномочий для этой операции с сотрудником."),
+)
+
+
+def employee_failure(error):
+    """Concrete safe reason instead of a generic unavailable component."""
+    for kind, status_code, message in _EMPLOYEE_MESSAGES:
+        if isinstance(error, kind):
+            return HTMLResponse(message, status_code=status_code)
+    name = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name):
+        name = "InternalError"
+    return HTMLResponse(f"Ошибка runtime сотрудников ({name}).", status_code=503)
 
 
 def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
@@ -1533,6 +1569,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             await run_in_threadpool(app.state.queue.cancel, operation_id)
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры операции.", status_code=400)
         return RedirectResponse("/activity/queue", status_code=303)
@@ -1552,6 +1590,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             await run_in_threadpool(app.state.queue.set_priority, operation_id, priority)
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры операции.", status_code=400)
         return RedirectResponse("/activity/queue", status_code=303)
@@ -1786,10 +1826,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             )
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры сотрудника.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/update")
@@ -1801,7 +1843,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","project_id","agent_id","models","tools","budget",
                 "max_steps","max_tool_calls","max_seconds","max_tokens","scopes","confirmed",
-            }))
+            }), optional={"scopes"})
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
@@ -1814,14 +1856,17 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 max_tool_calls=parse_integer(form["max_tool_calls"], 0, 128),
                 max_seconds=parse_integer(form["max_seconds"], 1, 86400),
                 max_tokens=parse_integer(form["max_tokens"], 0, MAX_SQLITE_INTEGER),
-                scopes=project_lists(form["scopes"]),
+                scopes=(project_lists(form["scopes"])
+                        if "scopes" in form else None),
             )
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры сотрудника.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/state")
@@ -1841,10 +1886,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     form["agent_id"], form["action"] == "enable")
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/cancel")
@@ -1863,10 +1910,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             await run_in_threadpool(app.state.employees.cancel_job, form["project_id"], form["job_id"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/parallel")
@@ -1886,10 +1935,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     parse_integer(form["value"], 1, 64))
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректная параллельность.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/memory/save")
@@ -1909,10 +1960,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     form["scope_key"], form["content"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректная запись памяти.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/memory/update")
@@ -1933,10 +1986,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     form["content"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректная запись памяти.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/memory/delete")
@@ -1956,10 +2011,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     parse_integer(form["memory_id"], 1, MAX_SQLITE_INTEGER))
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректная запись памяти.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/message")
@@ -1979,10 +2036,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     form["project_id"], form["recipient"], form["body"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректное сообщение.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/message/task")
@@ -2003,10 +2062,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                                     parse_integer(form["message_id"], 1, MAX_SQLITE_INTEGER))
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректное сообщение.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/delegate")
@@ -2029,10 +2090,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             )
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Делегирование отклонено полномочиями.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/employees/dispatch")
@@ -2051,10 +2114,12 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             await run_in_threadpool(app.state.employees.dispatch_inbox, form["project_id"])
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры.", status_code=400)
-        except Exception:
-            return HTMLResponse("Runtime сотрудников недоступен.", status_code=503)
+        except Exception as error:
+            return employee_failure(error)
         return RedirectResponse("/activity/employees?project=" + form["project_id"], status_code=303)
 
     @app.post("/activity/timeweb/check")
@@ -2074,6 +2139,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             await run_in_threadpool(app.state.timeweb.check, provider_id)
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Проверка подключения не удалась.", status_code=400)
         except Exception:
@@ -2153,6 +2220,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
             )
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
+        except EMPLOYEE_ERRORS as error:
+            return employee_failure(error)
         except (CatalogValidationError, ValueError):
             return HTMLResponse("Некорректные параметры выбора.", status_code=400)
         except Exception:

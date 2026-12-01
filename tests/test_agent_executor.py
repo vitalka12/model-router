@@ -49,6 +49,23 @@ class AgentExecutorTests(unittest.TestCase):
         self.assertEqual(done["state"], "failed")
         self.assertIn("tool", done["error"])
 
+    def test_04_finance_block_has_safe_reason(self):
+        from src.approval import ApprovalConflict
+
+        class Financial:
+            def state(self, project_id, job_id):
+                return None
+
+        def provisioner(*_args, **_kwargs):
+            raise ApprovalConflict("Approval unavailable")
+
+        executor = AgentExecutor(self.runtime, lambda *_: {"text": "x"},
+                                 financial=Financial(), provisioner=provisioner)
+        self.runtime.submit("cliner24", "anna", "over limit", max_attempts=1)
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["state"], "failed")
+        self.assertEqual(done["error"], "approval_finance_blocked")
+
     def test_03_project_isolation(self):
         executor = AgentExecutor(self.runtime, lambda *_: {"text": "x"})
         self.runtime.submit("cliner24", "anna", "task")

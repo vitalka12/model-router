@@ -29,17 +29,63 @@ class RuntimeError_(ValueError):
     pass
 
 
+class AgentRoleError(RuntimeError_):
+    """Owner-facing role is free text, not an identifier."""
+
+
+class AgentListError(RuntimeError_):
+    pass
+
+
+class AgentBudgetError(RuntimeError_):
+    pass
+
+
+class AgentTtlError(RuntimeError_):
+    pass
+
+
+class AgentLimitError(RuntimeError_):
+    pass
+
+
+class AgentParentError(RuntimeError_):
+    pass
+
+
+class AgentConflictError(RuntimeError_):
+    pass
+
+
+class AgentNotFoundError(RuntimeError_):
+    pass
+
+
+ROLE_MAX_LENGTH = 128
+
+
 def _id(value, name):
     if not isinstance(value, str) or not _ID.fullmatch(value):
         raise RuntimeError_("invalid " + name)
     return value
 
 
+def _role(value):
+    """A human-readable role such as "Главный ИИ-диспетчер CLINER24.RU"."""
+    if not isinstance(value, str):
+        raise AgentRoleError("invalid role")
+    value = value.strip()
+    if not value or len(value) > ROLE_MAX_LENGTH or any(
+            ord(character) < 32 or ord(character) == 127 for character in value):
+        raise AgentRoleError("invalid role")
+    return value
+
+
 def _list(value, name):
     if isinstance(value, (str, bytes)) or not isinstance(value, (tuple, list)):
-        raise RuntimeError_("invalid " + name)
+        raise AgentListError("invalid " + name)
     if any(not isinstance(item, str) or not _ID.fullmatch(item) for item in value):
-        raise RuntimeError_("invalid " + name)
+        raise AgentListError("invalid " + name)
     return tuple(sorted(set(value)))
 
 
@@ -161,23 +207,23 @@ class AgentRuntime:
                        models=(), tools=(), budget_kopecks=0, temporary=False, ttl_seconds=None,
                        max_steps=5, max_tool_calls=10, max_seconds=300, max_tokens=100000,
                        scopes=None):
-        agent_id, project_id, role = _id(agent_id, "agent"), _id(project_id, "project"), _id(role, "role")
+        agent_id, project_id, role = _id(agent_id, "agent"), _id(project_id, "project"), _role(role)
         models, tools = _list(models, "models"), _list(tools, "tools")
         base_scopes = DIRECTOR_SCOPES if role == "director" else DEFAULT_SCOPES
         explicit_scopes = scopes is not None
         scopes = normalize_scopes(base_scopes if scopes is None else scopes)
         if type(budget_kopecks) is not int or budget_kopecks < 0:
-            raise RuntimeError_("invalid budget")
+            raise AgentBudgetError("invalid budget")
         if type(temporary) is not bool:
-            raise RuntimeError_("invalid temporary flag")
+            raise AgentBudgetError("invalid temporary flag")
         if ttl_seconds is not None and (type(ttl_seconds) is not int or not 30 <= ttl_seconds <= 86400):
-            raise RuntimeError_("invalid ttl")
+            raise AgentTtlError("invalid ttl")
         for value, name, low, high in ((max_steps, "steps", 1, 32),
                                        (max_tool_calls, "tool calls", 0, 128),
                                        (max_seconds, "seconds", 1, 86400),
                                        (max_tokens, "tokens", 0, 2**63 - 1)):
             if type(value) is not int or not low <= value <= high:
-                raise RuntimeError_("invalid " + name)
+                raise AgentLimitError("invalid " + name)
         now = self._clock()
         with closing(self._db()) as c, c:
             c.execute("BEGIN IMMEDIATE")
@@ -187,18 +233,18 @@ class AgentRuntime:
                 parent = c.execute("SELECT * FROM agents WHERE agent_id=? AND project_id=?",
                                    (parent_id, project_id)).fetchone()
                 if parent is None or parent["status"] != "active":
-                    raise RuntimeError_("parent unavailable")
+                    raise AgentParentError("parent unavailable")
                 if parent["temporary"] and parent["expires_at"] is not None and parent["expires_at"] <= now:
-                    raise RuntimeError_("parent expired")
+                    raise AgentParentError("parent expired")
                 if actor not in {"owner", parent_id}:
-                    raise RuntimeError_("delegation denied")
+                    raise AgentParentError("delegation denied")
                 depth = parent["depth"] + 1
                 if depth > MAX_DEPTH:
-                    raise RuntimeError_("delegation depth exceeded")
+                    raise AgentParentError("delegation depth exceeded")
                 if not set(models) <= set(json.loads(parent["models"])) or not set(tools) <= set(json.loads(parent["tools"])):
-                    raise RuntimeError_("parent scope exceeded")
+                    raise AgentParentError("parent scope exceeded")
                 if budget_kopecks > parent["budget_kopecks"] - parent["spent_kopecks"]:
-                    raise RuntimeError_("parent budget exceeded")
+                    raise AgentParentError("parent budget exceeded")
                 parent_scopes = parse_scopes(parent["scopes"])
                 if explicit_scopes:
                     normalize_scopes(scopes, parent=parent_scopes)
@@ -215,7 +261,7 @@ class AgentRuntime:
                      "active", expires, max_steps, max_tool_calls, max_seconds, max_tokens,
                      json.dumps(list(scopes)), now))
             except sqlite3.IntegrityError:
-                raise RuntimeError_("agent already exists") from None
+                raise AgentConflictError("agent already exists") from None
             self._audit(c, project_id, actor, "agent_register", None, role, now)
         return self.get_agent(project_id, agent_id)
 
@@ -225,7 +271,7 @@ class AgentRuntime:
             row = c.execute("SELECT * FROM agents WHERE project_id=? AND agent_id=?",
                             (project_id, agent_id)).fetchone()
         if row is None:
-            raise RuntimeError_("agent not found")
+            raise AgentNotFoundError("agent not found")
         result = dict(row)
         result["models"], result["tools"] = json.loads(result["models"]), json.loads(result["tools"])
         result["scopes"] = list(parse_scopes(result["scopes"]))
@@ -242,7 +288,7 @@ class AgentRuntime:
             row = c.execute("SELECT * FROM agents WHERE project_id=? AND agent_id=?",
                             (project_id, agent_id)).fetchone()
             if row is None:
-                raise RuntimeError_("agent not found")
+                raise AgentNotFoundError("agent not found")
             parent = (c.execute("SELECT * FROM agents WHERE agent_id=? AND project_id=?",
                                 (row["parent_id"], project_id)).fetchone()
                       if row["parent_id"] else None)
@@ -250,13 +296,13 @@ class AgentRuntime:
             tools = json.loads(row["tools"]) if tools is None else _list(tools, "tools")
             budget = row["budget_kopecks"] if budget_kopecks is None else budget_kopecks
             if type(budget) is not int or budget < row["spent_kopecks"]:
-                raise RuntimeError_("invalid budget")
+                raise AgentBudgetError("invalid budget")
             if parent is not None and (
                 not set(models) <= set(json.loads(parent["models"]))
                 or not set(tools) <= set(json.loads(parent["tools"]))
                 or budget > parent["budget_kopecks"] - parent["spent_kopecks"]
             ):
-                raise RuntimeError_("parent scope exceeded")
+                raise AgentParentError("parent scope exceeded")
             if scopes is None:
                 scopes = parse_scopes(row["scopes"])
             else:
@@ -273,7 +319,7 @@ class AgentRuntime:
                                            (values["max_seconds"], "seconds", 1, 86400),
                                            (values["max_tokens"], "tokens", 0, 2**63 - 1)):
                 if type(value) is not int or not low <= value <= high:
-                    raise RuntimeError_("invalid " + name)
+                    raise AgentLimitError("invalid " + name)
             c.execute("""UPDATE agents SET models=?,tools=?,budget_kopecks=?,max_steps=?,
                 max_tool_calls=?,max_seconds=?,max_tokens=?,scopes=?
                 WHERE project_id=? AND agent_id=?""",
@@ -309,7 +355,7 @@ class AgentRuntime:
                 ("active" if active else "disabled", project_id, agent_id),
             ).rowcount
             if changed != 1:
-                raise RuntimeError_("agent not found")
+                raise AgentNotFoundError("agent not found")
             self._audit(c, project_id, "owner", "agent_" + ("enable" if active else "disable"),
                         None, agent_id, self._clock())
         return True

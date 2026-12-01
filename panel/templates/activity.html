@@ -338,12 +338,13 @@
             <h2>Задачи</h2>
             {% if view.jobs %}
             <table>
-                <thead><tr><th>Job</th><th>Агент</th><th>Состояние</th><th>Приоритет</th><th>Попытки</th><th>Результат</th><th>Действие</th></tr></thead>
+                <thead><tr><th>Job</th><th>Агент</th><th>Цель</th><th>Состояние</th><th>Приоритет</th><th>Попытки</th><th>Результат</th><th>Действие</th></tr></thead>
                 <tbody>
                 {% for job in view.jobs %}
                 <tr>
                     <td><code>{{ job.job_id }}</code></td>
                     <td>{{ job.agent_id }}</td>
+                    <td>{{ job.goal | truncate(120) }}</td>
                     <td>{{ job.state }}</td>
                     <td>{{ job.priority }}</td>
                     <td>{{ job.attempts }}/{{ job.max_attempts }}</td>
