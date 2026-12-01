@@ -912,3 +912,15 @@ CLINER24 integration branch:
 - Baseline полного набора: 531 passed, 8 failed, 21 skipped; 8 падений — отсутствие ffmpeg/ассетов/предупреждение прайса в Windows, не интеграционные. Тесты клиента: 3/3.
 
 Проверки MODEL-ROUTER: `tests.test_integration_client` 3/3, `tests.test_integration_service` 9/9, `tests.test_secret_store_file` 5/5, `tests.test_openai_compat` 9/9. Полная регрессия: 1029 тестов, 1028 успешных, 0 ошибок, 1 прежний пропуск, 258.494 секунды. Рабочая БД, реальные ключи, платные API, production и CLINER24-prod-copy не изменялись.
+
+## 01.12.2026 — Linux owner IPC
+
+Добавлен Unix-socket канал владельца для Linux/macOS: каталог `0700`, сокет
+`0600`, проверка UID через `SO_PEERCRED`, лимиты кадра и ответа. Windows
+named pipe и DPAPI не изменены. Панель запускается с `--owner-socket`.
+Изолированный Linux-прогон не выполнен: в текущем окружении нет WSL-дистрибутива
+и Docker; это внешняя проверка, не системное изменение.
+
+Финальная локальная регрессия после всех блоков: 1029 тестов, 1028 успешных,
+0 ошибок, 1 прежний пропуск, 262.585 секунды. Реальные ключи, платные API,
+production и CLINER24-prod-copy не затрагивались.
