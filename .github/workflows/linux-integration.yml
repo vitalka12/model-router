@@ -26,6 +26,8 @@ jobs:
             tests.test_agent_runtime \
             tests.test_agent_executor \
             tests.test_agent_finance \
+            tests.test_executor_finance \
+            tests.test_acceptance_company23 \
             tests.test_approval_gateway \
             tests.test_agent_tool_bridge \
             tests.test_owner_ipc \
