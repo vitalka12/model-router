@@ -235,6 +235,12 @@ class RunnerIntegrationTests(unittest.TestCase):
         self.assertEqual(status["status"], "running", status)
         self.assertIsNone(status["last_error"])
         self.assertTrue(status["db_exists"])
+        first_pid = status["pid"]
+        self.runner.restart("cliner24", auto_recover=True, mode="real", timeout=20)
+        restarted = self.wait(lambda: (self.runner.status()
+                                       if self.runner.status()["live"] else None))
+        self.assertNotEqual(restarted["pid"], first_pid)
+        self.assertEqual(restarted["status"], "running")
 
     def test_05_restart(self):
         self.finance.set_paid_requests(True, 0)
