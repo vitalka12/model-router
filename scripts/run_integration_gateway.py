@@ -8,6 +8,7 @@ employees, and enforces project budgets. Owner approval remains in the panel.
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 
@@ -16,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.agent_runtime import AgentRuntime
+from src.catalog_admin import CatalogAdmin, serve as serve_catalog_admin
 from src.database import DatabaseManager
 from src.finance import FinanceController
 from src.integration_gateway import IntegrationGateway
@@ -78,6 +80,10 @@ def main(argv=None):
     parser.add_argument("--diagnostics", action="store_true")
     parser.add_argument("--rate-limit", type=int, default=60)
     parser.add_argument("--window-seconds", type=int, default=60)
+    parser.add_argument("--admin-port", type=int, default=8767,
+                        help="loopback catalog admin port (0 disables)")
+    parser.add_argument("--admin-token-file",
+                        help="0600 file with the loopback admin bearer token")
     args = parser.parse_args(argv)
     if args.diagnostics:
         import json
@@ -88,6 +94,16 @@ def main(argv=None):
         args.db, args.integration_dir,
         rate_limit=args.rate_limit, window_seconds=args.window_seconds,
     )
+    if args.admin_token_file and args.admin_port:
+        token_path = Path(args.admin_token_file).resolve()
+        if os.name != "nt" and token_path.stat().st_mode & 0o077:
+            print("ERROR: admin token file must be 0600", file=sys.stderr)
+            return 2
+        token = token_path.read_text(encoding="ascii").strip()
+        admin = CatalogAdmin(args.db)
+        admin_server = serve_catalog_admin(admin, args.admin_port, token)
+        print(f"catalog admin: http://127.0.0.1:{admin_server.server_address[1]}",
+              file=sys.stderr)
     if args.unix_socket:
         server = serve_unix_socket(endpoint, args.unix_socket)
         print("integration gateway: unix socket", args.unix_socket, file=sys.stderr)
