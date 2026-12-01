@@ -33,13 +33,13 @@
 
 ## 1a. Проверки на момент RC
 
-- MODEL-ROUTER: **1101 тест, 1100 успешных, 0 ошибок, 1 прежний пропуск**
-  (305 с).
-- CLINER24 `integration/model-router`: 557 passed, 7 failed (только
-  отсутствие ffmpeg локально), 21 skipped; в GitHub Actions job
-  `media-ffmpeg` эти тесты проходят.
+- MODEL-ROUTER: **1104 теста, 1103 успешных, 0 ошибок, 1 прежний пропуск**
+  (318 с).
+- CLINER24 `integration/model-router`: 556 passed, 8 failed (7 ffmpeg
+  локально + нагрузочный тест), 21 skipped, 451.86 с; в GitHub Actions job
+  `media-ffmpeg` медиа-тесты проходят.
 - CLINER24 `stage2/emergency-import`: **603 passed, 7 failed (ffmpeg),
-  21 skipped**, 422.69 с; `test_emergency*` — 46 зелёных.
+  21 skipped**, 453.59 с; `test_emergency*` — 46 зелёных.
 - Linux CI: обязательный `linux-smoke` (vault, Unix socket, SO_PEERCRED,
   gateway service) и CLINER24 focused/media jobs; последний успешный run —
   `ac7d287`. Новые тесты в список добавлены, новый run не запускался.
