@@ -1,4 +1,5 @@
 import json
+import os
 import multiprocessing
 from pathlib import Path
 import tempfile
@@ -81,6 +82,7 @@ class OwnerIPCTests(unittest.TestCase):
         self.assertTrue(timeweb["synthetic"])
         self.assertIn("comparison", timeweb)
 
+    @unittest.skipUnless(os.name == "nt", "Windows named pipes")
     def test_real_owner_pipe_round_trip(self):
         import win32api
         import win32con
@@ -119,6 +121,7 @@ class OwnerIPCTests(unittest.TestCase):
             owner_transport("model-router-controller-" + "a" * 32, object())
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows named pipes")
     def test_real_owner_pipe_refuses_unlisted_sid(self):
         import pywintypes
 
@@ -149,6 +152,7 @@ class OwnerIPCTests(unittest.TestCase):
         self.assertEqual((configuration.providers, configuration.models), ([], []))
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows named pipes")
     def test_panel_requests_use_named_pipe_without_sqlite_client(self):
         import win32api
         import win32con

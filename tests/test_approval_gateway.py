@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -298,6 +299,7 @@ class ApprovalGatewayTests(unittest.TestCase):
         self.assertFalse(quota.reserve("now-paid", "model", 1))
         self.assertTrue(quota.finish("held", release=True))
 
+    @unittest.skipUnless(os.name == "nt", "Windows named pipes")
     def test_windows_ipc_simulates_in_separate_process(self):
         import base64
         import json
@@ -619,6 +621,7 @@ class ApprovalGatewayTests(unittest.TestCase):
         self.assertEqual(self.finance.get_budget()["reserved_kopecks"], 0)
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows named pipes")
     def test_verified_client_withholds_packet_on_server_pid_mismatch(self):
         from src.executor_ipc import call_verified_executor
 

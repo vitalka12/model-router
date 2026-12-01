@@ -228,7 +228,8 @@ class GatewayService:
             "agent_id": row["agent_id"], "project_id": row["project_id"],
             "parent_id": row["parent_id"], "role": row["role"],
             "models": row["models"], "tools": row["tools"],
-            "scopes": row["scopes"], "budget_kopecks": row["budget_kopecks"],
+            "scopes": row["scopes"], "policy": row.get("policy") or {},
+            "budget_kopecks": row["budget_kopecks"],
             "spent_kopecks": row["spent_kopecks"],
             "status": "active" if row["active"] else "disabled",
             "temporary": bool(row["temporary"]), "expires_at": row["expires_at"],
@@ -361,6 +362,9 @@ class GatewayService:
                 raise GatewayError("gateway scope belongs to the project, not an employee")
             if scope not in AGENT_SCOPES:
                 raise GatewayError("unknown employee scope")
+        model_policy = body.get("model_policy")
+        if model_policy is not None and not isinstance(model_policy, dict):
+            raise GatewayError("invalid model policy")
         budget = _integer(body.get("budget_kopecks", 0), "budget")
         if budget > principal.get("budget_kopecks", 0):
             raise GatewayDenied("employee budget exceeds project quota")
@@ -383,7 +387,8 @@ class GatewayService:
                 agent = self.runtime.register_agent(
                     agent_id, project, role, actor="owner", parent_id=parent_id,
                     models=models, tools=tools, budget_kopecks=budget,
-                    temporary=expires is not None, ttl_seconds=ttl, scopes=list(scopes))
+                    temporary=expires is not None, ttl_seconds=ttl,
+                    scopes=list(scopes), policy=model_policy)
                 created = True
             else:
                 if existing["role"] != role or existing["parent_id"] != parent_id:
@@ -392,7 +397,8 @@ class GatewayService:
                     raise GatewayDenied("employee scopes cannot be widened here")
                 agent = self.runtime.update_agent(
                     project, agent_id, models=models, tools=tools,
-                    budget_kopecks=budget, scopes=list(scopes) if scopes else None)
+                    budget_kopecks=budget, scopes=list(scopes) if scopes else None,
+                    policy=model_policy)
                 self.runtime.set_status(project, agent_id, True)
                 agent = self.runtime.get_agent(project, agent_id)
                 created = False

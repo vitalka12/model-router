@@ -30,7 +30,7 @@ class AgentExecutor:
     def __init__(self, runtime, model, *, tool_executor=None, supervisor=None,
                  financial=None, provisioner=None, cost_estimator=None,
                  max_steps=5, clock=None, context_builder=None, remember_results=True,
-                 external_tools=None, tool_timeout=300):
+                 external_tools=None, tool_timeout=300, model_selector=None):
         if not callable(model):
             raise ExecutorError("model callable required")
         if tool_executor is not None and not callable(tool_executor):
@@ -48,6 +48,9 @@ class AgentExecutor:
             raise ExecutorError("financial bridge and provisioner must be paired")
         if context_builder is not None and not callable(context_builder):
             raise ExecutorError("context builder must be callable")
+        if model_selector is not None and not callable(model_selector):
+            raise ExecutorError("model selector must be callable")
+        self.model_selector = model_selector
         self.context_builder = context_builder
         self.remember_results = bool(remember_results)
         self.external_tools = frozenset(external_tools or ())
@@ -159,7 +162,21 @@ class AgentExecutor:
                                           "no model granted")
             state = self.runtime.execution(project_id, job_id)
             if state is None:
-                model_id = agent["models"][0]
+                if self.model_selector is not None:
+                    try:
+                        model_id = self.model_selector(project_id, agent, job["goal"])
+                    except Exception:
+                        return self.runtime.finish(
+                            project_id, job_id, actor=agent_id,
+                            error="model_unavailable")
+                    granted = set(agent["models"]) | set(
+                        (agent.get("policy") or {}).get("local_models") or ())
+                    if model_id not in granted:
+                        return self.runtime.finish(
+                            project_id, job_id, actor=agent_id,
+                            error="model_unavailable")
+                else:
+                    model_id = agent["models"][0]
                 if self.financial is not None:
                     from src.agent_finance import ApprovalPending, FinanceBridgeError
                     financial_state = self.financial.state(project_id, job_id)
@@ -257,7 +274,9 @@ class AgentExecutor:
                 if not current["active"]:
                     return self._finish_error(project_id, agent_id, job_id,
                                               "agent revoked", state)
-                if model_id not in current["models"]:
+                granted = set(current["models"]) | set(
+                    (current.get("policy") or {}).get("local_models") or ())
+                if model_id not in granted:
                     return self._finish_error(project_id, agent_id, job_id,
                                               "model revoked", state)
                 agent = current

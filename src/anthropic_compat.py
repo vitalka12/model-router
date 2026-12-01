@@ -111,7 +111,7 @@ def _external_image_url(value, resolver=None):
     return value
 
 
-def _image_part(block, resolver=None):
+def _image_part(block, resolver=None, allow_remote=False):
     source = block.get("source")
     _require(isinstance(source, dict), "invalid image source")
     if source.get("type") == "base64":
@@ -122,6 +122,7 @@ def _image_part(block, resolver=None):
                  "invalid image data")
         url = "data:" + source["media_type"] + ";base64," + source["data"]
     elif source.get("type") == "url":
+        _require(allow_remote, "remote image URLs are disabled")
         url = _external_image_url(source.get("url"), resolver)
     else:
         raise AnthropicCompatError("unsupported image source")
@@ -208,7 +209,7 @@ def _response_format(payload):
     raise AnthropicCompatError("unsupported response_format")
 
 
-def _convert_messages(payload, resolver=None):
+def _convert_messages(payload, resolver=None, allow_remote=False):
     messages = payload.get("messages")
     _require(isinstance(messages, list) and 1 <= len(messages) <= 256,
              "invalid messages")
@@ -238,7 +239,7 @@ def _convert_messages(payload, resolver=None):
                 text_parts.append({"type": "text", "text": block["text"]})
             elif kind == "image":
                 _require(role == "user", "image in assistant message")
-                image_parts.append(_image_part(block, resolver))
+                image_parts.append(_image_part(block, resolver, allow_remote))
             elif kind == "tool_use":
                 _require(role == "assistant", "tool_use outside assistant message")
                 call_id = block.get("id")
@@ -285,7 +286,7 @@ def _convert_messages(payload, resolver=None):
     return result
 
 
-def to_openai_request(payload, *, resolver=None):
+def to_openai_request(payload, *, resolver=None, allow_remote_images=False):
     """Translate an Anthropic Messages payload into an OpenAI chat body."""
     _require(isinstance(payload, dict), "invalid request")
     model = payload.get("model")
@@ -293,7 +294,7 @@ def to_openai_request(payload, *, resolver=None):
     max_tokens = payload.get("max_tokens")
     _require(type(max_tokens) is int and 1 <= max_tokens <= MAX_TOKENS,
              "max_tokens is required")
-    messages = _convert_messages(payload, resolver)
+    messages = _convert_messages(payload, resolver, allow_remote_images)
     tools = _tools(payload.get("tools"))
     choice = _tool_choice(payload.get("tool_choice")) if tools else None
     response_format = _response_format(payload)
@@ -371,16 +372,18 @@ class AnthropicFacade:
     approval stay outside this class.
     """
 
-    def __init__(self, complete, *, resolver=None):
+    def __init__(self, complete, *, resolver=None, allow_remote_images=False):
         if not callable(complete):
             raise AnthropicCompatError("complete callable required")
         if resolver is not None and not callable(resolver):
             raise AnthropicCompatError("resolver must be callable")
         self.complete = complete
         self.resolver = resolver
+        self.allow_remote_images = bool(allow_remote_images)
 
     def create(self, payload):
-        request = to_openai_request(payload, resolver=self.resolver)
+        request = to_openai_request(payload, resolver=self.resolver,
+                                    allow_remote_images=self.allow_remote_images)
         if payload.get("stream"):
             raise AnthropicCompatError("streaming uses translate_sse_lines")
         parsed = self.complete(request)

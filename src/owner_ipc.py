@@ -56,6 +56,7 @@ _READ = {
     "employees": {"status", "memory_list", "chat"},
     "runner": {"status"},
     "timeweb": {"status"},
+    "guardian": {"check"},
 }
 _WRITE = {
     "catalog_management": {
@@ -240,7 +241,14 @@ class OwnerService:
                 or Path(db_path).parent / "agents-runner",
             ),
             "timeweb": TimewebService(db_path),
+            "guardian": self,
         }
+
+    def check(self, project_id="cliner24"):
+        from src.guardian import Guardian
+
+        return Guardian(self.services["employees"].runtime,
+                        self.finance).check(project_id)
 
     def get_budget(self):
         return self.finance.get_budget()

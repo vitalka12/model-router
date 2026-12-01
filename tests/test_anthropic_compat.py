@@ -91,7 +91,7 @@ class RequestTranslationTests(unittest.TestCase):
                 {"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": "t1",
                      "is_error": True, "content": "сбой"}]},
-            ]})
+            ]}, allow_remote_images=True)
         self.assertEqual(body["messages"][0]["content"][0]["image_url"]["url"],
                          "https://example.com/a.png")
         self.assertEqual(body["messages"][2]["content"], "[tool error] сбой")
@@ -108,17 +108,27 @@ class RequestTranslationTests(unittest.TestCase):
                     "messages": [{"role": "user", "content": [
                         {"type": "image", "source": {"type": "url", "url": url}}]}]})
 
+    def test_remote_images_are_disabled_by_default(self):
+        payload = {"model": "m", "max_tokens": 5,
+                   "messages": [{"role": "user", "content": [
+                       {"type": "image", "source": {"type": "url",
+                                                    "url": "https://example.com/a.png"}}]}]}
+        with self.assertRaises(AnthropicCompatError):
+            to_openai_request(payload)
+
     def test_dns_resolver_rejects_private_answers(self):
         payload = {"model": "m", "max_tokens": 5,
                    "messages": [{"role": "user", "content": [
                        {"type": "image", "source": {"type": "url",
                                                     "url": "https://cdn.example/a.png"}}]}]}
         self.assertIn("cdn.example", json.dumps(
-            to_openai_request(payload, resolver=lambda host: ["93.184.216.34"])))
+            to_openai_request(payload, resolver=lambda host: ["93.184.216.34"],
+                              allow_remote_images=True)))
         for answer in (["127.0.0.1"], ["10.1.2.3"], ["::1"],
                        ["169.254.169.254"], []):
             with self.assertRaises(AnthropicCompatError):
-                to_openai_request(payload, resolver=lambda host, a=answer: a)
+                to_openai_request(payload, resolver=lambda host, a=answer: a,
+                                  allow_remote_images=True)
 
     def test_invalid_requests_are_rejected(self):
         cases = [

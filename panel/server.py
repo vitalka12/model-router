@@ -1,4 +1,6 @@
 ﻿from pathlib import Path
+import json
+import logging
 import re
 import secrets
 
@@ -49,6 +51,8 @@ from src.runner_service import (
 )
 from src.shutdown import StaleShutdownState
 from urllib.parse import urlsplit
+
+log = logging.getLogger(__name__)
 
 from panel.security import security_middleware
 from panel.dashboard import format_money
@@ -227,6 +231,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
     app.state.projects = controller.group("projects")
     app.state.employees = controller.group("employees")
     app.state.runner = controller.group("runner")
+    app.state.guardian = controller.group("guardian")
+    app.state.timeweb = controller.group("timeweb")
     approvals = controller.group("approvals")
     shutdown = controller.group("shutdown")
     finance = controller.group("finance")
@@ -357,6 +363,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         "approvals": "Согласование расходов",
         "timeweb": "Timeweb AI Gateway",
         "settings": "Настройки", "security": "Безопасность",
+        "guardian": "Контроль Анны",
     }
 
     @app.get("/activity/{section}")
@@ -395,6 +402,23 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 view["project_query"] = project
             elif section == "timeweb":
                 view = await run_in_threadpool(app.state.timeweb.status)
+            elif section == "guardian":
+                project = request.query_params.get("project", "cliner24")
+                report = await run_in_threadpool(
+                    app.state.guardian.check, project)
+                view = {
+                    "columns": ["Уровень", "Код", "Сотрудник", "Детали"],
+                    "rows": [[item["severity"], item["code"],
+                              item.get("agent_id") or "—",
+                              json.dumps(item.get("detail") or {}, ensure_ascii=False,
+                                         sort_keys=True)]
+                             for item in report["anomalies"]],
+                    "summary": [
+                        ("Сотрудники", report["agents"]),
+                        ("Задачи", report["jobs"]),
+                        ("Уведомления", len(report["notifications"])),
+                    ],
+                }
             elif section == "security":
                 stopped, state_revision = await run_in_threadpool(shutdown.state)
                 view["stopped"] = stopped
@@ -442,6 +466,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                     "selected": "Автоматический выбор выполнен без исполнения запроса.",
                 }.get(request.query_params.get("flash", ""), "")
         except Exception:
+            log.exception("panel section failed: %s", section)
             status = 503
         return HTMLResponse(templates.get_template("activity.html").render(
             title=panel_sections[section], sections=panel_sections, current=section,

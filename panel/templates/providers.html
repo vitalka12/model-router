@@ -124,7 +124,7 @@
                             <th>Статус</th>
                             <th>Проверка владельцем</th>
                             <th>Приоритет</th>
-                                                        <th>Резервный провайдер</th>
+                            <th>Резервный провайдер</th>
                             <th>Действия</th>
                         </tr>
                     </thead>
@@ -146,8 +146,10 @@
                             <td>
                                 {{ "Подтвержден"
                                    if p.verified else "Не подтвержден" }}
-                           
-<td>
+                            </td>
+                            <td>{{ p.priority }}</td>
+                            <td>{{ p.backup_provider_id or "—" }}</td>
+                            <td>
     <div class="provider-actions">
 
         <a href="/providers/key?provider_id={{ p.provider_id | urlencode }}">API-ключ</a>
@@ -229,7 +231,7 @@
 
             <div class="system-row">
                 <span>Платные запросы</span>
-                <strong class="bad">Запрещены</strong>
+                <strong>Только по подтверждению</strong>
             </div>
 
             <div class="system-row">

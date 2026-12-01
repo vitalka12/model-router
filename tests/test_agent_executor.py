@@ -66,6 +66,28 @@ class AgentExecutorTests(unittest.TestCase):
         self.assertEqual(done["state"], "failed")
         self.assertEqual(done["error"], "approval_finance_blocked")
 
+    def test_05_model_selector_uses_fallback(self):
+        seen = []
+        def model(model_id, goal, tools):
+            seen.append(model_id)
+            return {"text": "ok"}
+        executor = AgentExecutor(self.runtime, model,
+                                 model_selector=lambda _p, _a, _g: "m2")
+        self.runtime.submit("cliner24", "anna", "task")
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(seen, ["m2"])
+
+    def test_06_model_selector_failure_is_safe(self):
+        def selector(*_args):
+            raise ValueError("no model")
+        executor = AgentExecutor(self.runtime, lambda *_: {"text": "x"},
+                                 model_selector=selector)
+        self.runtime.submit("cliner24", "anna", "task", max_attempts=1)
+        done = executor.run_once("cliner24", "anna")
+        self.assertEqual(done["state"], "failed")
+        self.assertEqual(done["error"], "model_unavailable")
+
     def test_03_project_isolation(self):
         executor = AgentExecutor(self.runtime, lambda *_: {"text": "x"})
         self.runtime.submit("cliner24", "anna", "task")

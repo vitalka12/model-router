@@ -24,6 +24,17 @@ jobs:
           python -m unittest \
             tests.test_secret_store_file \
             tests.test_agent_runtime \
+            tests.test_agent_executor \
+            tests.test_agent_finance \
+            tests.test_approval_gateway \
+            tests.test_agent_tool_bridge \
+            tests.test_owner_ipc \
+            tests.test_runner \
+            tests.test_model_policy \
+            tests.test_owner_assertion \
+            tests.test_guardian \
+            tests.test_acceptance_team \
+            tests.test_acceptance_negative \
             tests.test_integration_gateway \
             tests.test_integration_transport \
             tests.test_integration_client \

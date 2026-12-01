@@ -165,11 +165,20 @@ class RunnerDaemon:
             tool_executor = self.backend.tool
         self.provisioner = RunnerProvisioner(self.db, self.catalog, self.approvals,
                                              estimator=estimator)
+        selector = None
+        if self.mode == "real":
+            from src.model_policy import ModelPolicy
+            from src.router import TaskRouter
+
+            selector = ModelPolicy(
+                TaskRouter(None, self.finance), self.catalog, self.finance
+            ).choose_for_job
         self.executor = AgentExecutor(
             self.runtime, self.backend, tool_executor=tool_executor,
             financial=self.bridge, provisioner=self.provisioner,
             cost_estimator=estimator,
             context_builder=self.service.context_builder,
+            model_selector=selector,
         )
 
     def _real_gate(self):
@@ -182,28 +191,41 @@ class RunnerDaemon:
         for agent in agents:
             if not agent["models"]:
                 return "agent_model_missing"
-            model_id = agent["models"][0]
-            try:
-                model = self.catalog.model_configuration(model_id)
-                state = self.catalog.model_state_snapshot(model_id)
-                provider = self.catalog.get_provider_configuration(model["provider_id"])
-                if not state["is_active"] or not state["verified"]:
-                    return "model_not_ready"
-                if (not provider["is_active"] or not provider["verified"]
-                        or provider["protocol"] != "openai_compatible"
-                        or not provider["base_url"]):
-                    return "provider_not_ready"
-                if self.secret_store.provider_key_status(provider["provider_id"])[
-                        "status"] != "present":
-                    return "api_key_absent"
-                needed = set(agent["tools"])
-                if "job.delegate" in agent.get("scopes", ()):
-                    needed.update(TEAM_TOOL_NAMES)
-                if needed and not supports_tools(model.get("capabilities") or ()):
-                    return "model_tool_capability_missing"
-                make_cost_estimator(self.catalog)(model_id, "readiness")
-            except Exception:
-                return "real_model_not_configured"
+            needed = set(agent["tools"])
+            if "job.delegate" in agent.get("scopes", ()):
+                needed.update(TEAM_TOOL_NAMES)
+            failure = "real_model_not_configured"
+            ready = False
+            for model_id in agent["models"]:
+                try:
+                    model = self.catalog.model_configuration(model_id)
+                    state = self.catalog.model_state_snapshot(model_id)
+                    provider = self.catalog.get_provider_configuration(
+                        model["provider_id"])
+                    if not state["is_active"] or not state["verified"]:
+                        failure = "model_not_ready"
+                        continue
+                    if (not provider["is_active"] or not provider["verified"]
+                            or provider["protocol"] != "openai_compatible"
+                            or not provider["base_url"]):
+                        failure = "provider_not_ready"
+                        continue
+                    if self.secret_store.provider_key_status(
+                            provider["provider_id"])["status"] != "present":
+                        failure = "api_key_absent"
+                        continue
+                    if needed and not supports_tools(
+                            model.get("capabilities") or ()):
+                        failure = "model_tool_capability_missing"
+                        continue
+                    make_cost_estimator(self.catalog)(model_id, "readiness")
+                except Exception:
+                    failure = "real_model_not_configured"
+                    continue
+                ready = True
+                break
+            if not ready:
+                return failure
         return None
 
     def _gate(self):
