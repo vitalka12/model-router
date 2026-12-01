@@ -636,6 +636,7 @@ class ApprovalGatewayTests(unittest.TestCase):
             send.assert_not_called()
         client.Close.assert_called_once()
 
+    @unittest.skipUnless(os.name == "nt", "Windows named pipes")
     def test_wrong_impersonated_sid_never_reaches_controller(self):
         from src.executor_ipc import _simulate
 
@@ -653,6 +654,7 @@ class ApprovalGatewayTests(unittest.TestCase):
         vault.get_secret.assert_not_called()
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows named pipes")
     def test_pipe_dacl_denies_unlisted_windows_identity(self):
         import multiprocessing
         from uuid import uuid4

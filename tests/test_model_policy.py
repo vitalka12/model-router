@@ -88,6 +88,14 @@ class ModelPolicyTests(unittest.TestCase):
                                     input_tokens=10)
         self.assertEqual(chosen["model_id"], "m2")
 
+    def test_08_escalates_only_upward(self):
+        chosen = self.policy.choose(self.agent(model_mode="auto"),
+                                    "обычная задача", input_tokens=10)
+        self.assertEqual(chosen["complexity_level"], "L3")
+        with self.assertRaises(ModelPolicyError):
+            self.policy.choose(self.agent(model_mode="auto"),
+                               "security migration production", input_tokens=10)
+
     def test_07_no_granted_model(self):
         with self.assertRaises(ModelPolicyError):
             self.policy.choose({"models": [], "policy": {}}, "test sql database")

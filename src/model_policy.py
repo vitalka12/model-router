@@ -91,6 +91,21 @@ class ModelPolicy:
         if level not in LEVELS:
             raise ModelPolicyError("invalid complexity level")
         all_models = [item["model_id"] for item in self.catalog.list_models()]
+        levels = [name for name in ("L1", "L2", "L3", "L4", "L5")
+                  if LEVELS[name] >= LEVELS[level]]
+        last_reason = "no_candidate"
+        for try_level in levels:
+            chosen, reason = self._select_at_level(
+                goal, tokens, capabilities, try_level, mode, routing_mode,
+                allowed, all_models, policy, provider_ids, local_only, max_cost)
+            if chosen is not None:
+                return chosen
+            last_reason = reason or last_reason
+        raise ModelPolicyError("no eligible model: " + str(last_reason))
+
+    def _select_at_level(self, goal, tokens, capabilities, level, mode,
+                         routing_mode, allowed, all_models, policy,
+                         provider_ids, local_only, max_cost):
         excluded = set(all_models) - set(allowed)
         last_reason = "no_candidate"
         if mode == "manual":
@@ -116,31 +131,30 @@ class ModelPolicy:
                         "complexity_level": level, "tokens": tokens,
                         "max_cost_kopecks": result.get("max_cost_kopecks"),
                         "requires_approval": result.get("requires_approval", True),
-                        "mode": "manual", "reason": "manual_primary" }
-        else:
-            for _ in range(len(allowed) + 1):
-                result = self.router.recommend(
-                    goal, tokens=tokens, capabilities=capabilities,
-                    complexity_level=level, exclude_model_ids=tuple(sorted(excluded)),
-                    mode=routing_mode)
-                chosen = result.get("recommended_model_id")
-                if not chosen:
-                    last_reason = result.get("reason") or "routing_unavailable"
-                    break
-                ok, reason = self._valid(chosen, policy, allowed, provider_ids,
-                                         local_only)
-                if ok and (not max_cost
-                           or (result.get("max_cost_kopecks") or 0) <= max_cost):
-                    return {"model_id": chosen,
-                            "provider_id": result.get("recommended_provider_id"),
-                            "complexity_level": result.get("complexity_level", level),
-                            "tokens": tokens,
-                            "max_cost_kopecks": result.get("max_cost_kopecks"),
-                            "requires_approval": result.get("requires_approval", True),
-                            "mode": "auto", "reason": result.get("reason")}
-                last_reason = reason or "max_cost_exceeded"
-                excluded.add(chosen)
-        raise ModelPolicyError("no eligible model: " + str(last_reason))
+                        "mode": "manual", "reason": "manual_primary"}, None
+            return None, last_reason
+        for _ in range(len(allowed) + 1):
+            result = self.router.recommend(
+                goal, tokens=tokens, capabilities=capabilities,
+                complexity_level=level, exclude_model_ids=tuple(sorted(excluded)),
+                mode=routing_mode)
+            chosen = result.get("recommended_model_id")
+            if not chosen:
+                return None, result.get("reason") or "routing_unavailable"
+            ok, reason = self._valid(chosen, policy, allowed, provider_ids,
+                                     local_only)
+            if ok and (not max_cost
+                       or (result.get("max_cost_kopecks") or 0) <= max_cost):
+                return {"model_id": chosen,
+                        "provider_id": result.get("recommended_provider_id"),
+                        "complexity_level": level,
+                        "tokens": tokens,
+                        "max_cost_kopecks": result.get("max_cost_kopecks"),
+                        "requires_approval": result.get("requires_approval", True),
+                        "mode": "auto", "reason": result.get("reason")}, None
+            last_reason = reason or "max_cost_exceeded"
+            excluded.add(chosen)
+        return None, last_reason
 
     def choose_for_job(self, project_id, agent, goal):
         return self.choose(agent, goal)["model_id"]
