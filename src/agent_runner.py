@@ -172,9 +172,13 @@ class RunnerDaemon:
     def _real_gate(self):
         if self.secret_store is None:
             return "api_key_unavailable"
-        for agent in self.runtime.list_agents(self.project):
-            if not agent["active"] or not agent["models"]:
-                continue
+        agents = [agent for agent in self.runtime.list_agents(self.project)
+                  if agent["active"]]
+        if not agents:
+            return "no_active_employees"
+        for agent in agents:
+            if not agent["models"]:
+                return "agent_model_missing"
             model_id = agent["models"][0]
             try:
                 model = self.catalog.model_configuration(model_id)
