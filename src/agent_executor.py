@@ -63,6 +63,11 @@ class AgentExecutor:
         except (TypeError, ValueError):
             self._accepts_memory = False
         try:
+            self._accepts_instructions = (
+                "instructions" in inspect.signature(model).parameters)
+        except (TypeError, ValueError):
+            self._accepts_instructions = False
+        try:
             parameters = inspect.signature(tool_executor).parameters if tool_executor else {}
             self._tool_context = ("project_id" in parameters or "agent_id" in parameters
                                   or any(p.kind is inspect.Parameter.VAR_KEYWORD
@@ -86,10 +91,12 @@ class AgentExecutor:
                                       agent_id=agent_id)
         return self.tool_executor(name, arguments)
 
-    def _model(self, model_id, goal, tools, history, memory):
+    def _model(self, model_id, goal, tools, history, memory, instructions=""):
         kwargs = {"context": list(history)} if history else {}
         if memory and self._accepts_memory:
             kwargs["memory"] = memory
+        if instructions and self._accepts_instructions:
+            kwargs["instructions"] = instructions
         return self.model(model_id, goal, tools, **kwargs)
 
     def _save(self, project_id, job_id, state):
@@ -294,7 +301,8 @@ class AgentExecutor:
                 self._save(project_id, job_id, state)
                 response = self._model(model_id, job["goal"],
                                        tuple(sorted(available)),
-                                       state["history"], memory_text)
+                                       state["history"], memory_text,
+                                       agent.get("instructions", ""))
                 state["inflight"] = None
                 if not isinstance(response, dict) or "text" not in response:
                     raise ExecutorError("invalid model response")

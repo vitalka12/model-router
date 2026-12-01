@@ -121,6 +121,28 @@ class PanelEmployeeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("роль", response.text.lower())
 
+    def test_05_instructions_are_saved_from_panel(self):
+        response = self.post("/activity/employees/create", {
+            "project_id": "cliner24", "agent_id": "finance",
+            "role": "Финансовый директор",
+            "instructions": "Следи за комиссиями.\nНе трать бюджет без владельца.",
+            "parent_id": "", "models": "m1", "tools": "",
+            "budget": "100", "ttl": "", "confirmed": "1",
+        })
+        self.assertEqual(response.status_code, 303, response.text)
+        agent = self.service.runtime.get_agent("cliner24", "finance")
+        self.assertEqual(agent["instructions"],
+                         "Следи за комиссиями.\nНе трать бюджет без владельца.")
+        updated = self.post("/activity/employees/update", {
+            "project_id": "cliner24", "agent_id": "finance",
+            "instructions": "Новая инструкция.", "models": "m1", "tools": "",
+            "budget": "100", "max_steps": "5", "max_tool_calls": "10",
+            "max_seconds": "300", "max_tokens": "100000", "confirmed": "1",
+        })
+        self.assertEqual(updated.status_code, 303, updated.text)
+        self.assertEqual(self.service.runtime.get_agent("cliner24", "finance")
+                         ["instructions"], "Новая инструкция.")
+
     def test_04_diagnostics_links_and_json_are_available(self):
         self.create_anna()
         page = self.client.get("/activity/employees?project=cliner24")

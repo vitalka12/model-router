@@ -274,6 +274,7 @@
                 <input type="hidden" name="project_id" value="{{ view.project_id }}">
                 <label>ID <input name="agent_id" maxlength="128" required></label>
                 <label>Роль <input name="role" maxlength="128" required></label>
+                <label>Инструкции <textarea name="instructions" maxlength="8000" rows="6" placeholder="Должность, обязанности, границы, передача результата"></textarea></label>
                 <label>Руководитель <input name="parent_id" maxlength="128"></label>
                 <label>Модели <input name="models" placeholder="m1,m2"></label>
                 <label>Инструменты <input name="tools" placeholder="crm,mail"></label>
@@ -324,6 +325,7 @@
                 <input type="hidden" name="project_id" value="{{ view.project_id }}">
                 <input type="hidden" name="agent_id" value="{{ agent.agent_id }}">
                 <strong>{{ agent.agent_id }}</strong>
+                <label>Инструкции <textarea name="instructions" maxlength="8000" rows="6">{{ agent.instructions or "" }}</textarea></label>
                 <label>Модели <input name="models" value="{{ agent.models | join(',') }}"></label>
                 <label>Инструменты <input name="tools" value="{{ agent.tools | join(',') }}"></label>
                 <label>Бюджет <input type="number" name="budget" min="0" value="{{ agent.budget_kopecks }}"></label>

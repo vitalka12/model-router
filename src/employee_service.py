@@ -96,12 +96,13 @@ class EmployeeService:
 
     def create(self, project_id, agent_id, role, *, parent_id=None, models=(), tools=(),
                budget_kopecks=0, temporary=False, ttl_seconds=None, max_steps=5,
-               max_tool_calls=10, max_seconds=300, max_tokens=100000, scopes=None):
+               max_tool_calls=10, max_seconds=300, max_tokens=100000, scopes=None,
+               instructions=""):
         return self.runtime.register_agent(
             agent_id, project_id, role, parent_id=parent_id, models=models, tools=tools,
             budget_kopecks=budget_kopecks, temporary=temporary, ttl_seconds=ttl_seconds,
             max_steps=max_steps, max_tool_calls=max_tool_calls, max_seconds=max_seconds,
-            max_tokens=max_tokens, scopes=scopes,
+            max_tokens=max_tokens, scopes=scopes, instructions=instructions,
         )
 
     def update(self, project_id, agent_id, **limits):

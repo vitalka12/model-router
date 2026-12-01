@@ -81,6 +81,18 @@ def _role(value):
     return value
 
 
+def _instructions(value):
+    """Role instructions are trusted owner/project configuration, not model output."""
+    if not isinstance(value, str):
+        raise AgentRoleError("invalid instructions")
+    value = value.strip()
+    if len(value) > 8000 or any(
+            ord(character) < 32 and character not in "\n\r\t"
+            or ord(character) == 127 for character in value):
+        raise AgentRoleError("invalid instructions")
+    return value
+
+
 def _list(value, name):
     if isinstance(value, (str, bytes)) or not isinstance(value, (tuple, list)):
         raise AgentListError("invalid " + name)
@@ -140,6 +152,7 @@ class AgentRuntime:
                 max_seconds INTEGER NOT NULL DEFAULT 300,
                 max_tokens INTEGER NOT NULL DEFAULT 100000,
                 scopes TEXT NOT NULL DEFAULT '[]',
+                instructions TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY(project_id, agent_id)) STRICT""")
             existing = {row[1] for row in c.execute("PRAGMA table_info(agents)")}
@@ -185,6 +198,7 @@ class AgentRuntime:
                 ("max_tokens", "INTEGER NOT NULL DEFAULT 100000"),
                 ("scopes", "TEXT NOT NULL DEFAULT '[]'"),
                 ("policy_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("instructions", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in existing:
                     c.execute(f"ALTER TABLE agents ADD COLUMN {column} {ddl}")
@@ -266,10 +280,11 @@ class AgentRuntime:
     def register_agent(self, agent_id, project_id, role, *, actor="owner", parent_id=None,
                        models=(), tools=(), budget_kopecks=0, temporary=False, ttl_seconds=None,
                        max_steps=5, max_tool_calls=10, max_seconds=300, max_tokens=100000,
-                       scopes=None, policy=None):
+                       scopes=None, policy=None, instructions=""):
         agent_id, project_id, role = _id(agent_id, "agent"), _id(project_id, "project"), _role(role)
         models, tools = _models(models), _list(tools, "tools")
         policy = _policy(policy)
+        instructions = _instructions(instructions)
         base_scopes = DIRECTOR_SCOPES if role == "director" else DEFAULT_SCOPES
         explicit_scopes = scopes is not None
         scopes = normalize_scopes(base_scopes if scopes is None else scopes)
@@ -316,13 +331,13 @@ class AgentRuntime:
                 c.execute("""INSERT INTO agents(agent_id,project_id,parent_id,role,models,tools,
                     budget_kopecks,spent_kopecks,depth,temporary,status,expires_at,
                     max_steps,max_tool_calls,max_seconds,max_tokens,scopes,policy_json,
-                    created_at)
-                    VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?)""",
+                    instructions,created_at)
+                    VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (agent_id, project_id, parent_id, role, json.dumps(list(models)),
                      json.dumps(list(tools)), budget_kopecks, depth, int(temporary),
                      "active", expires, max_steps, max_tool_calls, max_seconds, max_tokens,
                      json.dumps(list(scopes)), json.dumps(policy, ensure_ascii=False),
-                     now))
+                     instructions, now))
             except sqlite3.IntegrityError:
                 raise AgentConflictError("agent already exists") from None
             self._audit(c, project_id, actor, "agent_register", None, role, now)
@@ -349,7 +364,7 @@ class AgentRuntime:
     def update_agent(self, project_id, agent_id, *, models=None, tools=None,
                      budget_kopecks=None, max_steps=None, max_tool_calls=None,
                      max_seconds=None, max_tokens=None, scopes=None,
-                     policy=None, actor="owner"):
+                     policy=None, instructions=None, actor="owner"):
         project_id, agent_id = _id(project_id, "project"), _id(agent_id, "agent")
         if actor == agent_id:
             raise PermissionDenied("agents cannot modify their own grant")
@@ -371,6 +386,8 @@ class AgentRuntime:
                     policy_value = {}
             tools = json.loads(row["tools"]) if tools is None else _list(tools, "tools")
             budget = row["budget_kopecks"] if budget_kopecks is None else budget_kopecks
+            instructions_value = (row["instructions"] if instructions is None
+                                  else _instructions(instructions))
             if type(budget) is not int or budget < row["spent_kopecks"]:
                 raise AgentBudgetError("invalid budget")
             if parent is not None and (
@@ -397,12 +414,13 @@ class AgentRuntime:
                 if type(value) is not int or not low <= value <= high:
                     raise AgentLimitError("invalid " + name)
             c.execute("""UPDATE agents SET models=?,tools=?,budget_kopecks=?,max_steps=?,
-                max_tool_calls=?,max_seconds=?,max_tokens=?,scopes=?,policy_json=?
-                WHERE project_id=? AND agent_id=?""",
+                max_tool_calls=?,max_seconds=?,max_tokens=?,scopes=?,policy_json=?,
+                instructions=? WHERE project_id=? AND agent_id=?""",
                 (json.dumps(list(models)), json.dumps(list(tools)), budget,
                  values["max_steps"], values["max_tool_calls"], values["max_seconds"],
                  values["max_tokens"], json.dumps(list(scopes)),
-                 json.dumps(policy_value, ensure_ascii=False), project_id, agent_id))
+                 json.dumps(policy_value, ensure_ascii=False), instructions_value,
+                 project_id, agent_id))
             self._audit(c, project_id, "owner", "agent_update", None, agent_id, self._clock())
         return self.get_agent(project_id, agent_id)
 

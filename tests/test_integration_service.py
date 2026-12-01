@@ -232,9 +232,12 @@ class GatewayServiceTests(unittest.TestCase):
 
     def test_10_employees_hierarchy_and_revoke(self):
         anna = self.employee(model_policy={"model_mode": "manual",
-                                           "min_quality": 2})
+                                           "min_quality": 2},
+                             instructions="Управляй командой.\nНе меняй свои права.")
         self.assertEqual(anna["employee"]["agent_id"], "anna")
         self.assertEqual(anna["employee"]["policy"]["model_mode"], "manual")
+        self.assertEqual(anna["employee"]["instructions"],
+                         "Управляй командой.\nНе меняй свои права.")
         child = self.employee(agent_id="worker", parent_id="anna", role="Исполнитель",
                               models=["m1"], tools=[], scopes=["job.submit"],
                               budget_kopecks=50)

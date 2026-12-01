@@ -96,18 +96,23 @@ class CompanyAcceptanceTests(unittest.TestCase):
         self.anna = AnnaTools(self.runtime, ANNA)
 
     def _register_company(self):
+        company_map = "\n".join(
+            f"- {ROLES[role][0]}: {ROLES[role][2]}"
+            for role in sorted(ROLES) if role != 1)
         self.runtime.register_agent(
             ANNA, PROJECT, ROLES[1][0], models=("m1", "m2"),
             tools=tuple(sorted({tool for _, tools, _ in ROLES.values()
                                 for tool in tools})),
-            scopes=scopes(1), budget_kopecks=500)
+            scopes=scopes(1), budget_kopecks=500,
+            instructions=instructions(1) + "\nКарта компании:\n" + company_map)
         for role in sorted(ROLES):
             if role == 1:
                 continue
             self.runtime.register_agent(
                 f"role-{role:02d}", PROJECT, ROLES[role][0], actor=ANNA,
                 parent_id=ANNA, models=("m1", "m2"), tools=ROLES[role][1],
-                scopes=scopes(role), budget_kopecks=50)
+                scopes=scopes(role), budget_kopecks=50,
+                instructions=instructions(role))
 
     def _policy(self):
         directory = tempfile.TemporaryDirectory()
@@ -144,7 +149,12 @@ class CompanyAcceptanceTests(unittest.TestCase):
             agent_id = ANNA if role == 1 else f"role-{role:02d}"
             agent = agents[agent_id]
             self.assertEqual(agent["role"], ROLES[role][0])
-            self.assertTrue(instructions(role).startswith(ROLES[role][2]))
+            self.assertTrue(agent["instructions"].startswith(ROLES[role][2]))
+            if role == 1:
+                for other in sorted(ROLES):
+                    if other != 1:
+                        self.assertIn(ROLES[other][0], agent["instructions"])
+                        self.assertIn(ROLES[other][2], agent["instructions"])
             expected_tools = (sorted({tool for _, tools, _ in ROLES.values()
                                       for tool in tools})
                               if role == 1 else sorted(ROLES[role][1]))

@@ -1952,8 +1952,8 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         try:
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","project_id","agent_id","role","parent_id","models","tools",
-                "budget","temporary","ttl","confirmed",
-            }), optional={"temporary"})
+                "budget","temporary","ttl","instructions","confirmed",
+            }), max_bytes=32768, optional={"temporary", "instructions"})
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
@@ -1965,6 +1965,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 budget_kopecks=parse_integer(form["budget"], 0, MAX_SQLITE_INTEGER),
                 temporary=form.get("temporary", "0") in {"1", "on", "true"},
                 ttl_seconds=int(form["ttl"]) if form["ttl"] else None,
+                instructions=form.get("instructions", ""),
             )
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)
@@ -1984,8 +1985,9 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         try:
             form = await read_catalog_form(request, frozenset({
                 "csrf_token","project_id","agent_id","models","tools","budget",
-                "max_steps","max_tool_calls","max_seconds","max_tokens","scopes","confirmed",
-            }), optional={"scopes"})
+                "max_steps","max_tool_calls","max_seconds","max_tokens","scopes",
+                "instructions","confirmed",
+            }), max_bytes=32768, optional={"scopes", "instructions"})
             if not owner.verify_csrf(token, form["csrf_token"]):
                 return HTMLResponse("Invalid CSRF token", status_code=403)
             if form["confirmed"] != "1":
@@ -2000,6 +2002,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 max_tokens=parse_integer(form["max_tokens"], 0, MAX_SQLITE_INTEGER),
                 scopes=(project_lists(form["scopes"])
                         if "scopes" in form else None),
+                instructions=(form["instructions"] if "instructions" in form else None),
             )
         except FormSizeError:
             return HTMLResponse("Превышен допустимый размер запроса.", status_code=413)

@@ -108,6 +108,27 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(updated["policy"]["model_mode"], "auto")
         self.assertEqual(updated["models"], ["m2", "m1"])
 
+    def test_09_instructions_are_stored_and_updated(self):
+        agent = self.runtime.register_agent(
+            "finance", "cliner24", "Финансовый директор", actor="anna",
+            parent_id="anna", models=("m1",), tools=(), budget_kopecks=10,
+            scopes=["job.submit"], instructions="Следи за комиссиями.\nНе трать бюджет.")
+        self.assertEqual(agent["instructions"],
+                         "Следи за комиссиями.\nНе трать бюджет.")
+        updated = self.runtime.update_agent(
+            "cliner24", "finance", instructions="Новая инструкция.", actor="owner")
+        self.assertEqual(updated["instructions"], "Новая инструкция.")
+        self.assertEqual(self.runtime.get_agent("cliner24", "finance")
+                         ["instructions"], "Новая инструкция.")
+        listed = {item["agent_id"]: item for item in
+                  self.runtime.list_agents("cliner24")}
+        self.assertEqual(listed["finance"]["instructions"], "Новая инструкция.")
+        with self.assertRaises(Exception):
+            self.runtime.register_agent(
+                "bad", "cliner24", "agent", actor="anna", parent_id="anna",
+                models=("m1",), budget_kopecks=1, scopes=["job.submit"],
+                instructions="\x00bad")
+
     def test_07_agent_cannot_change_own_grant(self):
         from src.agent_permissions import PermissionDenied
         with self.assertRaises(PermissionDenied):

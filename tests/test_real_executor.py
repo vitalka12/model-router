@@ -155,6 +155,19 @@ class RealExecutorTests(unittest.TestCase):
         self.assertEqual(done["state"], "failed")
         self.assertEqual(self.simulator.requests, [])
 
+    def test_06_instructions_reach_system_prompt(self):
+        self.runtime.update_agent(
+            "cliner24", "anna", actor="owner",
+            instructions="Ты генеральный директор. Делегируй и не меняй свои права.")
+        executor = self.executor([{"text": "ok", "usage": {
+            "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}}])
+        job = self.runtime.submit("cliner24", "anna", "report")
+        self.assertIsNone(executor.run_once("cliner24", "anna"))
+        self.approve_and_resume(executor, job["job_id"])
+        system = self.simulator.requests[0]["messages"][0]
+        self.assertEqual(system["role"], "system")
+        self.assertIn("Ты генеральный директор", system["content"])
+
     def test_03_api_error_is_uncertain_and_not_replayed(self):
         executor = self.executor([{"_status": 500, "error": "boom"}])
         job = self.runtime.submit("cliner24", "anna", "fail")

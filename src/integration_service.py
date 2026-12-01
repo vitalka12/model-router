@@ -48,6 +48,17 @@ def _optional_text(value, name, maximum=MAX_TEXT):
     return _text(value, name, maximum)
 
 
+def _optional_instructions(value):
+    """Instructions may be cleared, but never contain control characters."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > 8000:
+        raise GatewayError("invalid instructions")
+    if any(ord(character) < 32 and character not in "\n\r\t" for character in value):
+        raise GatewayError("invalid instructions")
+    return value.strip()
+
+
 def _integer(value, name, low=0, high=2**63 - 1):
     if type(value) is not int or not low <= value <= high:
         raise GatewayError("invalid " + name)
@@ -227,6 +238,7 @@ class GatewayService:
         return {
             "agent_id": row["agent_id"], "project_id": row["project_id"],
             "parent_id": row["parent_id"], "role": row["role"],
+            "instructions": row.get("instructions") or "",
             "models": row["models"], "tools": row["tools"],
             "scopes": row["scopes"], "policy": row.get("policy") or {},
             "budget_kopecks": row["budget_kopecks"],
@@ -351,6 +363,7 @@ class GatewayService:
         if parent_id is not None:
             parent_id = _identifier(parent_id, "parent id")
         role = _text(body.get("role"), "role", 128)
+        instructions = _optional_instructions(body.get("instructions"))
         models = _list(body.get("models"), "models")
         tools = _list(body.get("tools"), "tools")
         scopes = _list(body.get("scopes"), "scopes")
@@ -388,7 +401,8 @@ class GatewayService:
                     agent_id, project, role, actor="owner", parent_id=parent_id,
                     models=models, tools=tools, budget_kopecks=budget,
                     temporary=expires is not None, ttl_seconds=ttl,
-                    scopes=list(scopes), policy=model_policy)
+                    scopes=list(scopes), policy=model_policy,
+                    instructions=instructions or "")
                 created = True
             else:
                 if existing["role"] != role or existing["parent_id"] != parent_id:
@@ -398,7 +412,7 @@ class GatewayService:
                 agent = self.runtime.update_agent(
                     project, agent_id, models=models, tools=tools,
                     budget_kopecks=budget, scopes=list(scopes) if scopes else None,
-                    policy=model_policy)
+                    policy=model_policy, instructions=instructions)
                 self.runtime.set_status(project, agent_id, True)
                 agent = self.runtime.get_agent(project, agent_id)
                 created = False
