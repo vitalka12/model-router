@@ -816,7 +816,7 @@ class AgentRuntime:
         return True
 
     def expire_tool_requests(self, project_id, *, older_than=300):
-        """Fail timed-out tool requests and their jobs; never redeliver them."""
+        """Fail timed-out tool requests; queue jobs so the executor can settle safely."""
         project_id = _id(project_id, "project")
         if type(older_than) is not int or older_than < 30:
             raise RuntimeError_("invalid tool timeout")
@@ -831,7 +831,7 @@ class AgentRuntime:
                 c.execute("""UPDATE tool_requests SET status='failed',
                     error='tool_timeout', lease_until=NULL, updated_at=?
                     WHERE request_id=?""", (now, request_id))
-                c.execute("""UPDATE jobs SET state='failed', error='tool_timeout',
+                c.execute("""UPDATE jobs SET state='queued', error='tool_timeout',
                     lease_until=NULL, updated_at=? WHERE project_id=? AND job_id=?
                     AND state='waiting_tool'""", (now, project_id, job_id))
             if rows:

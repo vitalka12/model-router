@@ -90,7 +90,9 @@ class ToolBridgeTests(unittest.TestCase):
         self.clock[0] += 301
         self.assertEqual(self.runtime.expire_tool_requests("cliner24",
                                                            older_than=300), 1)
-        failed = self.runtime.get_job("cliner24", job["job_id"])
+        self.assertEqual(self.runtime.get_job("cliner24", job["job_id"])["state"],
+                         "queued")
+        failed = executor.run_once("cliner24", "anna")
         self.assertEqual(failed["state"], "failed")
         self.assertEqual(failed["error"], "tool_timeout")
         request = self.runtime.get_tool_request(

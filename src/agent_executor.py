@@ -233,6 +233,10 @@ class AgentExecutor:
                 if pending:
                     request = self.runtime.get_tool_request(
                         project_id, pending["request_id"])
+                    if (request["status"] == "failed"
+                            and request.get("error") == "tool_timeout"):
+                        return self._finish_error(project_id, agent_id, job_id,
+                                                  "tool_timeout", state)
                     if request["status"] in {"done", "failed"}:
                         state = self._attach_request(state, request)
                         self._save(project_id, job_id, state)
