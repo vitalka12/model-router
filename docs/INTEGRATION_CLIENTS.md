@@ -28,3 +28,12 @@ const result = await call("http://127.0.0.1:8766", "cliner24",
 Шлюз принимает только подписанные запросы с окном времени ±60 секунд и защитой
 от повторов. Порт должен быть loopback или Unix socket; публикация в интернет
 запрещена.
+
+
+## Универсальный шлюз
+
+- `docs/INTEGRATION_GATEWAY.md` — маршруты, scopes, задачи, сотрудники, бюджет.
+- `scripts/run_integration_gateway.py` — loopback HTTP, Unix socket и диагностика.
+- Loopback HTTP: `127.0.0.1:8766`; Unix socket — только Linux/macOS.
+- Клиент и сервер подписывают newline-сообщение; canonical JSON сортирует ключи
+  рекурсивно. Секрет не выводится в диагностику.

@@ -163,7 +163,7 @@ class ProductionModel:
 
 def make_secret_store(db_path, vault_directory):
     from src.database import DatabaseManager
-    return SecretStore("dpapi", db=DatabaseManager(str(db_path)),
+    return SecretStore(db=DatabaseManager(str(db_path)),
                        directory=Path(vault_directory))
 
 

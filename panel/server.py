@@ -1307,9 +1307,9 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
         except KeyError:
             return provider_state_error("Провайдер не найден.", 404)
         except Exception:
-            storage = {"dpapi_available": False, "dpapi_selftest": False,
-                       "vault_exists": False, "vault_writable": False,
-                       "vault_path": "недоступен"}
+            storage = {"backend": "недоступен", "dpapi_available": False,
+                       "dpapi_selftest": False, "vault_exists": False,
+                       "vault_writable": False, "vault_path": "недоступен"}
         return HTMLResponse(templates.get_template("provider_key.html").render(
             provider=status, storage=storage, csrf_token=session.csrf_token))
 
@@ -1348,7 +1348,7 @@ def create_app(password_path=AUTH_PATH, auth=None, *, owner_transport=None):
                 status_code=400, title="Ключ не сохранён", back_url="/providers")
         except Exception:
             return panel_error(
-                "Защищённое хранилище ключей недоступно. Откройте форму ключа и проверьте диагностику DPAPI.",
+                "Защищённое хранилище ключей недоступно. Откройте форму ключа и проверьте диагностику защищённого хранилища.",
                 status_code=503, title="Ключ не сохранён", back_url="/providers")
         return RedirectResponse("/providers/key?provider_id=" + provider_id, status_code=303)
 

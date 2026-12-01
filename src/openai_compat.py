@@ -46,6 +46,8 @@ class ModelCapabilityError(OpenAICompatError):
 
 TOOL_CAPABILITIES = frozenset({"tools", "tool_calls", "function_calling"})
 STREAM_CAPABILITIES = frozenset({"streaming", "stream"})
+VISION_CAPABILITIES = frozenset({"vision", "image", "images"})
+JSON_CAPABILITIES = frozenset({"json", "json_schema", "structured_output"})
 
 
 def supports_tools(capabilities):
@@ -54,6 +56,51 @@ def supports_tools(capabilities):
 
 def supports_streaming(capabilities):
     return bool(set(capabilities or ()) & STREAM_CAPABILITIES)
+
+
+def supports_vision(capabilities):
+    return bool(set(capabilities or ()) & VISION_CAPABILITIES)
+
+
+def supports_json(capabilities):
+    return bool(set(capabilities or ()) & JSON_CAPABILITIES)
+
+
+def _content(value):
+    """Allow a plain string or OpenAI content parts for vision-capable routes."""
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list) or not 1 <= len(value) <= 64:
+        raise OpenAICompatError("invalid message content")
+    for part in value:
+        if not isinstance(part, dict) or part.get("type") not in {"text", "image_url"}:
+            raise OpenAICompatError("invalid content part")
+        if part["type"] == "text":
+            if not isinstance(part.get("text"), str) or len(part["text"]) > 100000:
+                raise OpenAICompatError("invalid text part")
+        else:
+            image = part.get("image_url")
+            if not isinstance(image, dict) or not isinstance(image.get("url"), str):
+                raise OpenAICompatError("invalid image part")
+            url = image["url"]
+            if not (url.startswith("data:image/") or url.startswith("https://")):
+                raise OpenAICompatError("invalid image url")
+            if len(url) > 1000000:
+                raise OpenAICompatError("image too large")
+    return value
+
+
+def _response_format(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("type") not in {
+            "text", "json_object", "json_schema"}:
+        raise OpenAICompatError("invalid response format")
+    if value["type"] == "json_schema":
+        schema = value.get("json_schema")
+        if not isinstance(schema, dict) or not isinstance(schema.get("schema"), dict):
+            raise OpenAICompatError("invalid json schema")
+    return value
 
 
 def _json_body(value):
@@ -88,7 +135,7 @@ def _tool_schema(tool):
 
 
 def build_chat_request(model, messages, *, max_tokens=1024, tools=None, stream=False,
-                       tool_choice="auto"):
+                       tool_choice="auto", response_format=None):
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", model):
         raise OpenAICompatError("invalid model identifier")
     if type(max_tokens) is not int or not 1 <= max_tokens <= 65536:
@@ -97,17 +144,23 @@ def build_chat_request(model, messages, *, max_tokens=1024, tools=None, stream=F
         raise OpenAICompatError("invalid stream flag")
     if not isinstance(messages, list) or not 1 <= len(messages) <= 512:
         raise OpenAICompatError("invalid messages")
+    normalized = []
     for message in messages:
         if (not isinstance(message, dict) or message.get("role") not in
                 {"system", "user", "assistant", "tool"} or "content" not in message):
             raise OpenAICompatError("invalid message")
-    body = {"model": model, "messages": messages, "max_tokens": max_tokens,
+        item = dict(message)
+        item["content"] = _content(message["content"])
+        normalized.append(item)
+    body = {"model": model, "messages": normalized, "max_tokens": max_tokens,
             "stream": stream}
     if tools:
         if not isinstance(tools, (list, tuple)) or len(tools) > 128:
             raise OpenAICompatError("invalid tools")
         body["tools"] = [_tool_schema(tool) for tool in tools]
         body["tool_choice"] = tool_choice
+    if response_format is not None:
+        body["response_format"] = _response_format(response_format)
     if stream:
         body["stream_options"] = {"include_usage": True}
     return _json_body(body)
@@ -320,7 +373,7 @@ class OpenAIChatClient:
         return base + "/chat/completions"
 
     def complete(self, messages, *, tools=None, stream=None, tool_choice="auto",
-                 max_tokens=None):
+                 max_tokens=None, response_format=None):
         if tools and not supports_tools(self.capabilities):
             raise ModelCapabilityError("model does not support tools")
         streaming = supports_streaming(self.capabilities) if stream is None else bool(stream)
@@ -330,6 +383,7 @@ class OpenAIChatClient:
             self.api_model_id, messages,
             max_tokens=max_tokens or self.max_tokens, tools=tools,
             stream=streaming, tool_choice=tool_choice,
+            response_format=response_format,
         )
         headers = {"Authorization": "Bearer " + self._api_key,
                    "Content-Type": "application/json",

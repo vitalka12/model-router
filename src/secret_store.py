@@ -1,4 +1,9 @@
-﻿"""Internal owner-side DPAPI vault. Never register these methods as MCP tools."""
+﻿"""Internal owner-side protected key vault. Never register as MCP tools.
+
+Windows uses DPAPI. Linux uses an AES-256-GCM file vault whose master key is a
+0600 file inside a 0700 directory. Both backends bind ciphertext to the provider
+and reference through authenticated additional data.
+"""
 import ctypes as C
 import os
 import re
@@ -6,11 +11,78 @@ from pathlib import Path
 from uuid import uuid4
 from contextlib import closing
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 class SecretStoreUnavailableError(RuntimeError): pass
 
 
 class StaleKeyRevisionError(SecretStoreUnavailableError):
     pass
+
+
+FILE_MAGIC = b"MRFV1"
+FILE_SUFFIX = ".vault"
+DPAPI_SUFFIX = ".dpapi"
+
+
+def default_backend():
+    return "dpapi" if os.name == "nt" else "file"
+
+
+def _mkdir_private(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(directory, 0o700)
+
+
+def _read_master_key(directory, *, create=False):
+    path = Path(directory) / "vault.key"
+    if path.is_symlink():
+        raise SecretStoreUnavailableError("Invalid vault key")
+    if path.exists():
+        if not path.is_file():
+            raise SecretStoreUnavailableError("Invalid vault key")
+        data = path.read_bytes()
+        if len(data) != 32:
+            raise SecretStoreUnavailableError("Invalid vault key")
+        return data
+    if not create:
+        raise SecretStoreUnavailableError("Vault key unavailable")
+    _mkdir_private(Path(directory))
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(path, flags, 0o600)
+        try:
+            os.write(descriptor, os.urandom(32))
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+        return path.read_bytes()
+    except FileExistsError:
+        return _read_master_key(directory)
+    except OSError:
+        raise SecretStoreUnavailableError("Vault key write failed") from None
+
+
+def _file_seal(data, entropy, directory):
+    key = _read_master_key(directory, create=True)
+    nonce = os.urandom(12)
+    return FILE_MAGIC + nonce + AESGCM(key).encrypt(nonce, data, entropy)
+
+
+def _file_open(blob, entropy, directory):
+    if not blob.startswith(FILE_MAGIC) or len(blob) < len(FILE_MAGIC) + 12 + 16:
+        raise SecretStoreUnavailableError("Invalid protected blob")
+    key = _read_master_key(directory)
+    nonce = blob[len(FILE_MAGIC):len(FILE_MAGIC) + 12]
+    try:
+        return AESGCM(key).decrypt(nonce, blob[len(FILE_MAGIC) + 12:], entropy)
+    except Exception:
+        raise SecretStoreUnavailableError("Protected blob failed authentication") from None
 
 class _Blob(C.Structure):
     _fields_ = [('size', C.c_uint32), ('data', C.POINTER(C.c_ubyte))]
@@ -41,33 +113,55 @@ def _dpapi(data, entropy, decrypt=False):
             kernel.LocalFree(out.data)
 
 class SecretStore:
-    def __init__(self, backend='dpapi', *, db=None, directory=None):
-        self.backend, self.db = backend, db
-        self.directory = Path(directory) if directory is not None else None
+    def __init__(self, backend=None, *, db=None, directory=None):
+        self.backend = backend or default_backend()
+        if self.backend not in {"dpapi", "file"}:
+            raise SecretStoreUnavailableError("Unsupported protected storage")
+        self.db, self.directory = db, Path(directory) if directory is not None else None
 
     def is_available(self):
-        return self.backend == 'dpapi' and os.name == 'nt' and self.db is not None and self.directory is not None
+        if self.db is None or self.directory is None:
+            return False
+        if self.backend == "dpapi":
+            return os.name == "nt"
+        return self.backend == "file"
 
     def _require(self):
         if not self.is_available():
             raise SecretStoreUnavailableError('Protected storage unavailable')
 
-    def dpapi_selftest(self):
+    def selftest(self):
         """Encrypt and decrypt a random probe; never persists or returns it."""
         self._require()
         probe = os.urandom(16)
         entropy = b'MODEL-ROUTER/v1/selftest'
         try:
-            encrypted = _dpapi(probe, entropy)
-            plain = _dpapi(encrypted, entropy, decrypt=True)
-            return plain == probe
+            encrypted = self._seal(probe, entropy)
+            return self._open(encrypted, entropy) == probe
         except SecretStoreUnavailableError:
             return False
+
+    def dpapi_selftest(self):
+        """Legacy name used by the owner panel; works for both backends."""
+        return self.selftest()
+
+    def _seal(self, data, entropy):
+        if self.backend == "dpapi":
+            return _dpapi(data, entropy)
+        return _file_seal(data, entropy, self.directory)
+
+    def _open(self, data, entropy):
+        if self.backend == "dpapi":
+            return _dpapi(data, entropy, decrypt=True)
+        return _file_open(data, entropy, self.directory)
+
+    def _suffix(self):
+        return DPAPI_SUFFIX if self.backend == "dpapi" else FILE_SUFFIX
 
     def _path(self, ref):
         if not isinstance(ref, str) or not re.fullmatch(r'[0-9a-f]{32}', ref):
             raise SecretStoreUnavailableError('Invalid protected reference')
-        return self.directory / (ref + '.dpapi')
+        return self.directory / (ref + self._suffix())
 
     def _entropy(self, provider, ref):
         return ('MODEL-ROUTER/v1/' + provider + '/' + ref).encode('utf-8')
@@ -120,8 +214,8 @@ class SecretStore:
         path = self._path(ref)
         old = None
         try:
-            encrypted = _dpapi(secret.encode('utf-8'), self._entropy(provider, ref))
-            self.directory.mkdir(parents=True, exist_ok=True)
+            encrypted = self._seal(secret.encode('utf-8'), self._entropy(provider, ref))
+            _mkdir_private(self.directory)
             with self.db.transaction() as c:
                 self._check_revision(c, expected_revision)
                 if not c.execute('SELECT 1 FROM providers WHERE provider_id=? AND is_archived=0',(provider,)).fetchone():
@@ -183,8 +277,9 @@ class SecretStore:
                 files = set()
                 invalid = 0
                 if self.directory.exists():
+                    pattern = re.compile(r'[0-9a-f]{32}' + re.escape(self._suffix()))
                     for path in self.directory.iterdir():
-                        if not re.fullmatch(r'[0-9a-f]{32}\.dpapi', path.name):
+                        if not pattern.fullmatch(path.name):
                             continue
                         if path.is_symlink() or not path.is_file():
                             invalid += 1
@@ -214,7 +309,7 @@ class SecretStore:
                     raise SecretStoreUnavailableError('Invalid protected file')
                 with path.open('rb') as f: data = f.read(65537)
                 if not data or len(data)>65536: raise SecretStoreUnavailableError('Invalid protected blob')
-                return _dpapi(data,self._entropy(provider_id,ref),True).decode('utf-8')
+                return self._open(data, self._entropy(provider_id, ref)).decode('utf-8')
         except Exception:
             raise SecretStoreUnavailableError('Protected key unavailable') from None
 

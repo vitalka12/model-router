@@ -11,15 +11,16 @@
         <header><h1>API-ключ для {{ provider.name }}</h1><a href="/providers">К списку провайдеров</a></header>
         <section class="notice">
             <p>{{ "Ключ зарегистрирован" if provider.registered else "Ключ не зарегистрирован" }}</p>
-            <p>Ключ шифруется Windows DPAPI и никогда не возвращается в панель, MCP или модель.</p>
+            <p>Ключ шифруется защищённым локальным хранилищем и никогда не возвращается в панель, MCP или модель.</p>
             <ul>
-                <li>DPAPI доступен: {{ "да" if storage.dpapi_available else "нет" }}</li>
-                <li>DPAPI self-test: {{ "успешно" if storage.dpapi_selftest else "ошибка" }}</li>
+                <li>Хранилище: {{ storage.backend or "DPAPI" }}</li>
+                <li>Хранилище доступно: {{ "да" if storage.dpapi_available else "нет" }}</li>
+                <li>Self-test хранилища: {{ "успешно" if storage.dpapi_selftest else "ошибка" }}</li>
                 <li>Vault существует: {{ "да" if storage.vault_exists else "нет (будет создан)" }}</li>
                 <li>Vault доступен для записи: {{ "да" if storage.vault_writable else "нет" }}</li>
             </ul>
             {% if not storage.dpapi_available or not storage.dpapi_selftest %}
-            <p>Сохранение ключа заблокировано: Windows DPAPI недоступен в текущем профиле.</p>
+            <p>Сохранение ключа заблокировано: защищённое хранилище недоступно в текущем окружении.</p>
             {% endif %}
             {% if not storage.vault_writable %}
             <p>Сохранение ключа заблокировано: каталог vault недоступен для записи.</p>
@@ -31,7 +32,7 @@
                     <input type="password" name="key" maxlength="8192" required autocomplete="new-password"></label>
                 <label><input type="checkbox" name="replace" value="1"> Заменить существующий ключ</label>
                 <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю запись ключа</label>
-                <button type="submit">Сохранить ключ в DPAPI</button>
+                <button type="submit">Сохранить ключ в хранилище</button>
             </form>
             <p>Сетевые запросы при сохранении не выполняются.</p>
             {% if provider.registered %}
@@ -39,7 +40,7 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="provider_id" value="{{ provider.provider_id }}">
                 <label><input type="checkbox" name="confirmed" value="1" required> Подтверждаю удаление ключа</label>
-                <button type="submit">Удалить ключ из DPAPI</button>
+                <button type="submit">Удалить ключ из хранилища</button>
             </form>
             {% endif %}
         </section>

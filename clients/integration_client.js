@@ -1,9 +1,15 @@
 // Reference browser/Node client. Keep the service secret on the server side.
 const encoder = new TextEncoder();
 
-function canonical(body) {
-  const text = JSON.stringify(body, Object.keys(body).sort());
-  return { text, digest: null };
+// Stable JSON: recursively sorted keys, no whitespace — same as Python canonical_body.
+function canonical(value) {
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.keys(value).sort().map(
+      key => JSON.stringify(key) + ":" + canonical(value[key]),
+    ).join(",") + "}";
+  }
+  return JSON.stringify(value);
 }
 
 async function sha256Hex(text) {
@@ -12,11 +18,7 @@ async function sha256Hex(text) {
 }
 
 async function sign(secret, projectId, method, path, timestamp, nonce, digest) {
-  const message = JSON.stringify({
-    project_id: projectId, method, path, timestamp, nonce, body_sha256: digest,
-  }, Object.keys({
-    project_id: 1, method: 1, path: 1, timestamp: 1, nonce: 1, body_sha256: 1,
-  }).sort());
+  const message = [projectId, method, path, String(timestamp), nonce, digest].join("\n");
   const key = await crypto.subtle.importKey(
     "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
   );
@@ -25,8 +27,7 @@ async function sign(secret, projectId, method, path, timestamp, nonce, digest) {
 }
 
 export async function call(baseUrl, projectId, secret, path, body, options = {}) {
-  const text = JSON.stringify(body);
-  const digest = await sha256Hex(text);
+  const digest = await sha256Hex(canonical(body));
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = [...crypto.getRandomValues(new Uint8Array(16))]
     .map(b => b.toString(16).padStart(2, "0")).join("");

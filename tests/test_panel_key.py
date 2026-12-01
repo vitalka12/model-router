@@ -62,7 +62,7 @@ class PanelKeyTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         for fragment in ('name="provider_id"', 'name="key"', 'name="replace"',
                          'name="confirmed"', 'value="deepseek"',
-                         'DPAPI self-test: успешно', 'Vault доступен для записи: да'):
+                         'Self-test хранилища: успешно', 'Vault доступен для записи: да'):
             self.assertIn(fragment, page.text)
         key = "sk-test-panel-fixture-1"
         response = self.client.post("/providers/key", data={
@@ -104,7 +104,7 @@ class PanelKeyTests(unittest.TestCase):
             response = self.post({"key": "sk-test-no-dpapi", "replace": "",
                                   "confirmed": "1"})
         self.assertEqual(response.status_code, 503)
-        self.assertIn("DPAPI", response.text); self.assertIn("недоступ", response.text)
+        self.assertIn("хранилище", response.text); self.assertIn("недоступ", response.text)
         self.assertNotIn("sk-test-no-dpapi", response.text)
 
     def test_05_missing_confirmation_and_provider(self):

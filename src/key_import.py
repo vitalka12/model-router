@@ -13,7 +13,7 @@ import re
 import secrets
 
 from src.database import DatabaseManager
-from src.secret_store import SecretStore, SecretStoreUnavailableError
+from src.secret_store import SecretStore, SecretStoreUnavailableError, default_backend
 
 _PROVIDER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_KEY_LENGTH = 8192
@@ -45,15 +45,13 @@ _SAFE_MESSAGES = {
     "invalid key length": "Ключ пустой или слишком длинный.",
     "key must not contain spaces or control characters":
         "Ключ содержит пробелы или управляющие символы.",
-    "Windows DPAPI is unavailable":
-        "Windows DPAPI недоступен в текущем окружении.",
     "provider not found": "Провайдер не найден.",
     "provider is archived": "Провайдер архивирован.",
     "key already present; use replace":
         "Ключ уже сохранён. Установите галочку «Заменить существующий ключ».",
     "key not present": "Ключ не зарегистрирован; удалять нечего.",
     "protected storage is unavailable":
-        "Защищённое хранилище DPAPI недоступно. Проверьте профиль Windows и права на vault.",
+        "Защищённое хранилище ключей недоступно. Проверьте права на vault и системное хранилище.",
     "provider unavailable": "Провайдер недоступен для записи ключа.",
 }
 
@@ -61,7 +59,7 @@ _SAFE_MESSAGES = {
 def describe_key_error(error):
     """Safe diagnostic text. Never contains key material."""
     if isinstance(error, KeyStorageUnavailable):
-        return "Защищённое хранилище DPAPI недоступно. Проверьте профиль Windows и права на vault."
+        return "Защищённое хранилище ключей недоступно. Проверьте права на vault и системное хранилище."
     if isinstance(error, KeyAlreadyPresent):
         return "Ключ уже сохранён. Установите галочку «Заменить существующий ключ»."
     if isinstance(error, KeyFormatError):
@@ -89,10 +87,10 @@ def import_provider_key(database, vault, provider_id, *, replace=False,
         raise KeyImportError("invalid replace flag")
     prompt = prompt if callable(prompt) else getpass.getpass
 
-    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+    store = SecretStore(default_backend(), db=DatabaseManager(str(database)),
                         directory=Path(vault))
     if not store.is_available():
-        raise KeyImportError("Windows DPAPI is unavailable")
+        raise KeyImportError("protected storage is unavailable")
 
     try:
         status = store.provider_key_status(provider_id)
@@ -138,10 +136,10 @@ def store_provider_key_value(database, vault, provider_id, value, *, replace=Fal
     if not isinstance(replace, bool):
         raise KeyFormatError("invalid replace flag")
     secret = _key(value)
-    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+    store = SecretStore(default_backend(), db=DatabaseManager(str(database)),
                         directory=Path(vault))
     if not store.is_available():
-        raise KeyStorageUnavailable("Windows DPAPI is unavailable")
+        raise KeyStorageUnavailable("protected storage is unavailable")
     try:
         status = store.provider_key_status(provider_id)
         if status["archived"]:
@@ -165,10 +163,10 @@ def delete_provider_key(database, vault, provider_id, *, expected_revision=None)
     """Delete one provider key from DPAPI and its SQLite reference."""
     if not isinstance(provider_id, str) or not _PROVIDER.fullmatch(provider_id):
         raise KeyFormatError("invalid provider id")
-    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+    store = SecretStore(default_backend(), db=DatabaseManager(str(database)),
                         directory=Path(vault))
     if not store.is_available():
-        raise KeyStorageUnavailable("Windows DPAPI is unavailable")
+        raise KeyStorageUnavailable("protected storage is unavailable")
     try:
         status = store.provider_key_status(provider_id)
         if status["status"] == "absent":
@@ -184,10 +182,10 @@ def delete_provider_key(database, vault, provider_id, *, expected_revision=None)
 def provider_key_status(database, vault, provider_id):
     if not isinstance(provider_id, str) or not _PROVIDER.fullmatch(provider_id):
         raise KeyImportError("invalid provider id")
-    store = SecretStore("dpapi", db=DatabaseManager(str(database)),
+    store = SecretStore(default_backend(), db=DatabaseManager(str(database)),
                         directory=Path(vault))
     if not store.is_available():
-        raise KeyImportError("Windows DPAPI is unavailable")
+        raise KeyImportError("protected storage is unavailable")
     try:
         return store.provider_key_status(provider_id)
     except KeyError:

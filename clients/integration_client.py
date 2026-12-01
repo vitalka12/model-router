@@ -21,11 +21,10 @@ def canonical(body):
 
 
 def signature(secret, project_id, method, path, timestamp, nonce, digest):
-    message = json.dumps({
-        "project_id": project_id, "method": method, "path": path,
-        "timestamp": timestamp, "nonce": nonce, "body_sha256": digest,
-    }, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    """Must match IntegrationGateway.sign exactly: newline separated fields."""
+    message = "\n".join((project_id, method, path, str(timestamp), nonce, digest))
+    return hmac.new(secret.encode("utf-8"), message.encode("utf-8"),
+                    hashlib.sha256).hexdigest()
 
 
 class HTTPTransport:

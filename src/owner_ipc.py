@@ -288,12 +288,12 @@ class OwnerService:
         """DPAPI diagnostics only; no key or ciphertext is returned."""
         from src.secret_store import SecretStore
         vault = Path(self._key_vault())
-        store = SecretStore("dpapi", db=self.db, directory=vault)
+        store = SecretStore(db=self.db, directory=vault)
         available = store.is_available()
         probed = False
         if available:
             try:
-                probed = store.dpapi_selftest()
+                probed = store.selftest()
             except Exception:
                 probed = False
         check_path = vault if vault.exists() else vault.parent
@@ -302,7 +302,9 @@ class OwnerService:
             writable = os.access(check_path, os.W_OK)
         except OSError:
             writable = False
-        return {"dpapi_available": available, "dpapi_selftest": probed,
+        return {"backend": store.backend,
+                "dpapi_available": available, "dpapi_selftest": probed,
+                "selftest": probed,
                 "vault_exists": vault.is_dir(), "vault_writable": writable,
                 "vault_path": str(vault)}
 

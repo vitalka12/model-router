@@ -211,6 +211,36 @@ class OpenAIChatTests(unittest.TestCase):
         with self.assertRaises(ProviderReplyError):
             parse_chat_response(body)
 
+    def test_08_vision_and_structured_request(self):
+        simulator = self.simulate([{"text": "{\"ok\": true}",
+                                    "usage": {"prompt_tokens": 10,
+                                              "completion_tokens": 3,
+                                              "total_tokens": 13}}])
+        client = self.client(simulator, capabilities=("tools", "vision", "json"))
+        result = client.complete(
+            [{"role": "user", "content": [
+                {"type": "text", "text": "check photo"},
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64,AAAA"}},
+            ]}],
+            stream=False,
+            response_format={"type": "json_schema", "json_schema": {
+                "name": "Check", "schema": {"type": "object"}}},
+        )
+        request = simulator.requests[0]
+        self.assertEqual(request["messages"][0]["content"][1]["type"], "image_url")
+        self.assertEqual(request["response_format"]["type"], "json_schema")
+        self.assertEqual(result["text"], "{\"ok\": true}")
+
+    def test_09_content_and_format_rejections(self):
+        with self.assertRaises(Exception):
+            build_chat_request("m", [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "file:///etc/passwd"}}]}])
+        with self.assertRaises(Exception):
+            build_chat_request("m", [{"role": "user", "content": "x"}],
+                               response_format={"type": "json_schema",
+                                                "json_schema": {}})
+
     def test_07_timeout_is_reported(self):
         simulator = self.simulate([{"_sleep": 0.3, "text": "late",
                                     "usage": {"prompt_tokens": 1,

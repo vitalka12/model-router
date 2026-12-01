@@ -26,7 +26,8 @@ _NONCE = re.compile(r"[0-9a-f]{32}")
 _HASH = re.compile(r"[0-9a-f]{64}")
 SCOPES = frozenset({
     "status.read", "catalog.read", "route.estimate", "task.create",
-    "task.read", "memory.read", "analytics.read", "tool.call",
+    "task.read", "task.claim", "task.result", "task.delegate",
+    "employee.manage", "memory.read", "analytics.read", "tool.call",
 })
 
 

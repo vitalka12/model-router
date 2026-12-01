@@ -66,11 +66,14 @@
 | `POST /v1/route/estimate` | кандидаты, причины, верхняя граница стоимости | service |
 | `POST /v1/tasks` | создать задачу и получить решение | service |
 | `GET /v1/tasks/{id}` | статус, попытки, стоимость, ошибки | service |
+| `POST /v1/tasks/claim` | worker забирает задачу с lease | service |
+| `POST /v1/tasks/result` | результат или ошибка worker | service |
 | `POST /v1/tasks/{id}/cancel` | отмена до отправки | service/owner |
 | `POST /v1/approvals/{id}/decide` | решение владельца | owner |
 | `POST /v1/policy/paid` | включить/выключить платные запросы | owner |
-| `POST /v1/agents` | регистрация ИИ-сотрудника | owner |
-| `POST /v1/agents/{id}/grants` | выдача/отзыв инструментов и бюджета | owner |
+| `POST /v1/employees` | регистрация ИИ-сотрудника проекта | owner/service |
+| `POST /v1/employees/list` | список сотрудников проекта | owner/service |
+| `POST /v1/employees/revoke` | отзыв сотрудника | owner/service |
 | `POST /v1/tools` | регистрация инструмента | owner |
 | `POST /v1/memory/query` | ограниченный контекст | service/agent |
 | `POST /v1/analytics/query` | агрегаты без сырых секретов | service |
