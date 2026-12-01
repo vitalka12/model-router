@@ -26,8 +26,8 @@
 ## 1a. Проверки на момент RC
 
 - MODEL-ROUTER: 1093 теста, 1092 успешных, 0 ошибок, 1 прежний пропуск.
-- CLINER24: см. `docs/RELEASE_READINESS.md` в ветке интеграции; ffmpeg-тесты
-  проходят в GitHub Actions media-job.
+- CLINER24: 557 passed, 7 failed (только отсутствие ffmpeg локально),
+  21 skipped; в GitHub Actions job `media-ffmpeg` эти тесты проходят.
 - Linux CI: обязательный `linux-smoke` (vault, Unix socket, SO_PEERCRED,
   gateway service) и CLINER24 focused/media jobs.
 - Браузерная приёмка панели: все разделы 200, создание проекта/сотрудника,
@@ -43,7 +43,8 @@
    синтетический план и отдельные сценарии.
 3. **Полный Linux-набор** содержит Windows-only панельные/MCP/owner-pipe
    тесты; обязательный набор зелёный, широкий discover — нет.
-4. **test_load.py::test_hundred_clients_at_once**: 32.75 с при пороге 30 с.
+4. **test_load.py::test_hundred_clients_at_once**: в финальном прогоне прошёл;
+   ранее 32.75 с при пороге 30 с.
    Профиль показывает доминирование aiogram dispatcher, FakeSession latency
    20 мс, thread/DB сериализации; ни один обработчик заказа не изменён в
    интеграционной ветке (изменены только `ai.py` и `config.py`). Тест
