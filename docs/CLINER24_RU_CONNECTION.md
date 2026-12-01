@@ -27,6 +27,19 @@
 Второй проект создаётся так же и получает собственный секрет, бюджет, scopes и
 memory_scope. Данные проектов изолированы.
 
+Без отдельной панели и туннеля проект создаётся на хосте роутера доверенным
+кодом (сеть не используется):
+
+```bash
+python scripts/project_create.py --integration-dir data/integration \
+  --project-id cliner24 --name "CLINER24.RU" \
+  --scopes status.read,catalog.read,route.estimate,task.create,task.read,task.claim,task.result,task.delegate,employee.manage,analytics.read,tool.claim,tool.result
+```
+
+Секрет печатается один раз; `--status` показывает проекты без секретов,
+`--rotate` заменяет секрет. Секрет вводится в CLINER24 скрыто:
+`sudo bash /opt/cleaning-agent/deploy/secret.sh set MODEL_ROUTER_SECRET`.
+
 ## 3. Подпись запроса
 
 Строка подписи (переводы строк обязательны):
@@ -140,7 +153,18 @@ message-mode pipe с ACL только для SID владельца. Готов�
 - Реальные локальные тесты: `tests.test_mcp_streamable_http`,
   `tests.test_integration_transport`.
 
-## 9. Проверка перед подключением
+## 9. Единая панель CLINER24
+
+- В панели CLINER24 раздел `/model-router` показывает режим, бюджет проекта,
+  модели, сотрудников и задачи роутера. Данные собирает сервер подписанным
+  loopback-вызовом; секрет, vault и SQLite роутера в браузер не попадают.
+- Worker MODEL-ROUTER запускается в основном процессе CLINER24 при
+  `MODEL_ROUTER_WORKER_ENABLED=true`; отдельный процесс и туннель не нужны.
+- Подтверждение расходов, смена лимитов и прав остаются в панели роутера у
+  владельца: внешний проект не выпускает owner assertion. Просмотр не требует
+  доступа к панели роутера.
+
+## 10. Проверка перед подключением
 
 ```powershell
 python -m unittest tests.test_acceptance_flow tests.test_integration_gateway tests.test_integration_transport

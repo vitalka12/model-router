@@ -1064,3 +1064,22 @@ Windows-only панельные/MCP/owner-pipe тесты и не являетс
 
 Финальная локальная регрессия MODEL-ROUTER: 1093 теста, 1092 успешных,
 0 ошибок, 1 прежний пропуск, 294.345 секунды.
+
+## 01.12.2026 — выгрузка на GitHub и единый контур CLINER24
+
+- GitHub: MODEL-ROUTER `integration/cliner24` → `47295b2` (13 коммитов);
+  CLINER24 `integration/model-router` → `313d394` (5 коммитов). Рабочая ветка
+  CLINER24 `claude/attempt-xlnidd-tfvqv7` обновлена fast-forward до `313d394`
+  и запушена — она же источник обновления сервера.
+- CLINER24: раздел `/model-router` в панели (только чтение — режим, бюджет
+  проекта, модели, сотрудники, задачи). Данные собирает сервер подписанным
+  loopback-вызовом; секрет, vault и SQLite роутера в браузер не попадают.
+  Worker MODEL-ROUTER стартует в основном процессе CLINER24 при
+  `MODEL_ROUTER_WORKER_ENABLED=true` — отдельный процесс и туннель не нужны.
+- MODEL-ROUTER: `scripts/project_create.py` — owner-side создание и ротация
+  проекта с одноразовым выводом секрета, без панели и туннеля.
+- Тесты: CLINER24 `test_model_router_panel` 5/5, router/admin/client/worker и
+  web 34/34, hardening/company 16/16; MODEL-ROUTER `test_project_create` 3/3,
+  `test_project_service` 2/2.
+- Реальные ключи, платные запросы, рабочая БД и `CLINER24-prod-copy` не
+  затрагивались.
