@@ -426,3 +426,116 @@ def serve_owner(name, owner_sid, db_path, ready=None, *, max_connections=100, fi
         return service.handle_packet(packet) if _caller_is_authorized(pipe, allowed) else None
 
     _serve_pipe(name, owner_sid, handle, ready, max_connections=max_connections)
+
+
+def _owner_socket_path(path):
+    from pathlib import Path
+    value = Path(path)
+    if not value.is_absolute() or any(ord(c) < 33 for c in str(value)):
+        raise ValueError("Invalid owner socket path")
+    if len(str(value).encode("utf-8")) > 100:
+        raise ValueError("Owner socket path is too long")
+    return value
+
+
+def owner_transport_unix(path, *, timeout=2.0):
+    """Owner channel over a Unix domain socket (Linux/macOS)."""
+    import socket
+    if not hasattr(socket, "AF_UNIX"):
+        raise OwnerChannelUnavailable("Unix sockets are unavailable")
+    target = _owner_socket_path(path)
+    if type(timeout) not in (int, float) or not 0 < timeout <= 30:
+        raise ValueError("Invalid owner socket timeout")
+
+    def call(packet):
+        if not isinstance(packet, (bytes, bytearray)) or not packet or len(packet) > _LIMIT:
+            raise OwnerChannelUnavailable("Invalid owner packet")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(str(target))
+            sock.sendall(bytes(packet) + b"\n")
+            data = bytearray()
+            while b"\n" not in data:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > _LIMIT:
+                    raise OwnerChannelUnavailable("Owner response too large")
+        except (OSError, ValueError) as error:
+            raise OwnerChannelUnavailable("Owner controller unavailable") from error
+        finally:
+            sock.close()
+        line, _, _rest = bytes(data).partition(b"\n")
+        if not line:
+            raise OwnerChannelUnavailable("Empty owner response")
+        return line
+
+    return call
+
+
+def serve_owner_unix(path, db_path, ready=None, *, max_connections=100,
+                     financial_policy=None):
+    """Serve the owner channel over a private Unix socket.
+
+    The socket lives in an existing directory with mode 0700 and is created
+    with mode 0600. On Linux, SO_PEERCRED additionally requires the caller UID
+    to match the service UID.
+    """
+    import socket
+    import socketserver
+    import struct
+    if not hasattr(socket, "AF_UNIX"):
+        raise ValueError("Unix sockets are unavailable")
+    target = _owner_socket_path(path)
+    if type(max_connections) is not int or not 1 <= max_connections <= 10000:
+        raise ValueError("Invalid owner connection limit")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(target.parent, 0o700)
+    service = OwnerService(db_path, financial_policy=financial_policy)
+
+    def peer_allowed(sock):
+        if (hasattr(socket, "SO_PEERCRED")
+                and hasattr(socket, "SOL_SOCKET")):
+            try:
+                size = struct.calcsize("3i")
+                _pid, uid, _gid = struct.unpack(
+                    "3i", sock.getsockopt(socket.SOL_SOCKET,
+                                          socket.SO_PEERCRED, size))
+                return uid == os.getuid()
+            except (OSError, struct.error):
+                return False
+        return True
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            if not peer_allowed(self.request):
+                return
+            line = self.rfile.readline(_LIMIT + 1)
+            if not line or len(line) > _LIMIT:
+                return
+            response = service.handle_packet(line.rstrip(b"\n"))
+            if response:
+                self.wfile.write(response + b"\n")
+
+    class Server(socketserver.ThreadingUnixStreamServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    server = Server(str(target), Handler)
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    if ready is not None:
+        ready.set()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
