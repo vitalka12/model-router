@@ -112,11 +112,13 @@ class RunnerDaemon:
     def __init__(self, db_path, runtime_dir, runner_dir, *, project="cliner24",
                  interval=2, max_parallel=2, clock=None, mode="synthetic",
                  exchange_factory=None, secret_store=None, external_tools=None,
-                 external_schemas=None):
+                 external_schemas=None, source="internal"):
         if not isinstance(project, str) or not PROJECT.fullmatch(project):
             raise RunnerError("invalid project")
         if type(interval) not in (int, float) or not 0.2 <= interval <= 60:
             raise RunnerError("invalid interval")
+        if source not in {"internal", "router"}:
+            raise RunnerError("invalid job source")
         if mode not in {"synthetic", "real"}:
             raise RunnerError("invalid mode")
         self.db_path = str(db_path)
@@ -126,6 +128,7 @@ class RunnerDaemon:
         self.interval = interval
         self.max_parallel = max_parallel
         self.mode = mode
+        self.source = source
         self.exchange_factory = exchange_factory
         self.secret_store = secret_store
         self.external_tools = external_tools
@@ -245,7 +248,8 @@ class RunnerDaemon:
         for agent in agents:
             while processed < limit:
                 try:
-                    result = self.executor.run_once(self.project, agent["agent_id"])
+                    result = self.executor.run_once(
+                        self.project, agent["agent_id"], source=self.source)
                 except Exception as error:
                     self.log.exception("job execution failed")
                     self.state.heartbeat(os.getpid(), active_tasks=0, queued_tasks=0,
@@ -283,7 +287,8 @@ class RunnerDaemon:
                     time.sleep(self.interval)
                     continue
                 if control["auto_recover"] and self._clock() - last_recover >= 60:
-                    self.runtime.recover(self.project, older_than=30)
+                    self.runtime.recover(self.project, older_than=30,
+                                         source=self.source)
                     last_recover = self._clock()
                 try:
                     self._resume_waiting()
@@ -324,6 +329,8 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("synthetic", "real"), default="synthetic")
     parser.add_argument("--interval", type=float, default=2.0)
     parser.add_argument("--max-parallel", type=int, default=2)
+    parser.add_argument("--source", choices=("internal", "router"),
+                        default="internal")
     parser.add_argument("--log-file")
     args = parser.parse_args(argv)
     handlers = [logging.StreamHandler(sys.stderr)]
@@ -335,7 +342,8 @@ def main(argv=None):
                         handlers=handlers)
     daemon = RunnerDaemon(args.db_path, args.runtime_dir, args.runner_dir,
                           project=args.project, interval=args.interval,
-                          max_parallel=args.max_parallel, mode=args.mode)
+                          max_parallel=args.max_parallel, mode=args.mode,
+                          source=args.source)
     return daemon.run()
 
 
