@@ -1028,7 +1028,9 @@ API, production, CLINER24-prod-copy, main и develop не изменялись.
 - Stage 2: отдельная ветка `stage2/emergency-import` с критериями приёмки,
   без слияния.
 
-Финальная локальная регрессия MODEL-ROUTER: 1075 тестов, 1074 успешных,
-0 ошибок, 1 прежний пропуск, 342.767 секунды. GitHub Actions: linux-smoke
-(включая gateway service, owner socket, vault) и CLINER24 focused job —
-успешны на Ubuntu 24.04.
+Финальная локальная регрессия MODEL-ROUTER: 1079 тестов, 1078 успешных,
+0 ошибок, 1 прежний пропуск, 351.535 секунды. GitHub Actions: linux-smoke
+(включая gateway service, owner socket, vault, SO_PEERCRED) и CLINER24
+focused job — успешны на Ubuntu 24.04. Полный Linux-набор содержит
+Windows-only панельные/MCP/owner-pipe тесты и не является блокирующим
+(`continue-on-error`).
