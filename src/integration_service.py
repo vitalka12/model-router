@@ -18,9 +18,11 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from src.agent_permissions import SCOPES as AGENT_SCOPES
 from src.classifier import TaskClassifier
 from src.integration_gateway import (
-    GatewayDenied, GatewayError, IntegrationGateway, _identifier,
+    GatewayDenied, GatewayError, IntegrationGateway, SCOPES as GATEWAY_SCOPES,
+    _identifier,
 )
 
 DB_NAME = "model-router-gateway-service.sqlite3"
@@ -338,6 +340,8 @@ class GatewayService:
             _identifier(item, "tool id")
         for item in scopes:
             _identifier(item.replace(".", "_"), "scope")
+            if item not in AGENT_SCOPES | GATEWAY_SCOPES:
+                raise GatewayError("unknown scope")
         budget = _integer(body.get("budget_kopecks", 0), "budget")
         expires = body.get("expires_at")
         if expires is not None:

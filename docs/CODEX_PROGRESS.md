@@ -892,3 +892,23 @@ Agent Executor теперь выполняет цикл model → tool → resul
 Финансовое ограничение 500 копеек и оценка 121 копейка на шаг `deepseek-flash` означают: при лимите 500 сотрудник может иметь не более 3 шагов (резерв 363 и пошаговая проверка 121). Анне и `worker` в acceptance выставлено `max_steps=3`; бюджет Анны 500, воркера 200, дневной лимит 500, paid policy выключена, ключ DeepSeek сохранён в DPAPI. Система готова к первому контролируемому запросу после явного включения paid policy и одобрения конкретного approval.
 
 Проверки: `tests.test_agent_runtime` 6/6, `tests.test_owner_ipc` 12/12, `tests.test_panel_employees` 3/3, `tests.test_agent_executor` 4/4, `tests.test_employee_service` 2/2. Полная регрессия: 1010 тестов, 1009 успешных, 0 ошибок, 1 прежний пропуск Windows symlink, 350.617 секунды. Рабочая БД, реальные ключи, платные API, CLINER24-prod-copy, main и develop не изменялись.
+
+## 01.12.2026 — универсальный интеграционный шлюз и Linux-хранилище
+
+Проверены ветки CLINER24: `main` содержит только Initial commit; рабочая — `claude/attempt-xlnidd-tfvqv7` (`afd6b05`). Локальная `CLINER24-prod-copy` расходится с GitHub: содержит незавершённый аварийный Stage 2 (571-строчный `emergency.py`, `emergency_context.py`, `emergency_admin.py`, таблицы и тесты), которого нет в GitHub; GitHub содержит свежие правки блога/публичных маршрутов. Автоматическое объединение не выполнялось. Создана отдельная ветка `integration/model-router` в `C:\Users\jigan\CLINER24-router-integration`; production и рабочая копия не изменялись.
+
+MODEL-ROUTER:
+- Клиент интеграции и сервер теперь используют один newline-HMAC; канонический JSON рекурсивно сортирует ключи. JS-клиент исправлен, добавлен round-trip тест.
+- Добавлен Linux file-vault AES-256-GCM: мастер-ключ 0600, каталог 0700, authenticated data по провайдеру и ссылке, проверка подмены/неверного ключа. Windows DPAPI сохранён; выбор backend платформенный.
+- OpenAI-адаптер принимает vision content parts и JSON-schema `response_format`; добавлены capability-хелперы.
+- Реализован `GatewayService`: регистрация/изоляция проектов уже в шлюзе; каталог, оценка и рекомендация модели, задачи `queued→claimed→done/failed/cancelled`, lease 300 с и восстановление просроченной аренды без двойного резерва, делегирование, сотрудники с иерархией и отзывом, scopes, idempotency, проектный бюджет, аналитика. Исполнение моделей намеренно не включено.
+- Добавлены `scripts/run_integration_gateway.py` (loopback HTTP/Unix socket/диагностика) и `docs/INTEGRATION_GATEWAY.md`.
+- Проверен реальный loopback HTTP-цикл клиента CLINER24 против шлюза: status → catalog → estimate → create → claim → result → budget.
+
+CLINER24 integration branch:
+- `app/model_router_client.py` — подписанный loopback-клиент, выключен по умолчанию; поддерживает status/catalog/estimate/tasks/claim/result/delegate/employees.
+- `app/config.py`, `.env.example` — настройки без секретов; `MODEL_ROUTER_ENABLED=false`.
+- `docs/model-router-integration.md` — аудит веток и ограничения.
+- Baseline полного набора: 531 passed, 8 failed, 21 skipped; 8 падений — отсутствие ffmpeg/ассетов/предупреждение прайса в Windows, не интеграционные. Тесты клиента: 3/3.
+
+Проверки MODEL-ROUTER: `tests.test_integration_client` 3/3, `tests.test_integration_service` 9/9, `tests.test_secret_store_file` 5/5, `tests.test_openai_compat` 9/9. Полная регрессия: 1029 тестов, 1028 успешных, 0 ошибок, 1 прежний пропуск, 258.494 секунды. Рабочая БД, реальные ключи, платные API, production и CLINER24-prod-copy не изменялись.
