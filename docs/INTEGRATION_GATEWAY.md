@@ -49,6 +49,10 @@ body_sha256
 | POST | `/v1/employees` | `employee.manage` |
 | POST | `/v1/employees/list` | `employee.manage` |
 | POST | `/v1/employees/revoke` | `employee.manage` |
+| POST | `/v1/tools/claim` | `tool.claim` |
+| POST | `/v1/tools/result` | `tool.result` |
+| POST | `/v1/tools/cancel` | `tool.call` |
+| POST | `/v1/admin/action` | `employee.manage` + owner assertion |
 | POST | `/v1/analytics` | `analytics.read` |
 
 `/v1/memory/read` и `/v1/tools/call` остаются объявленными для следующих этапов.
@@ -68,11 +72,14 @@ idempotency и routing-метаданные. Жизненный цикл job:
 Повторная доставка возможна (at-least-once), поэтому инструменты worker'а
 обязаны быть идемпотентными и, на первом этапе, только read-only.
 
-Внешние задачи на этом этапе **нулевой стоимости** (`max_cost_kopecks=0`);
-платное исполнение не включено. Фактическую стоимость назначает только
-роутер (`AgentRuntime`/`FinanceController`), клиент не может её передать:
-поле `cost_kopecks` в результате отклоняется. Это исключает подмену
-финансового результата и двойное списание.
+Внешние задачи с `max_cost_kopecks=0` — локальные (`kind=tool`), их
+исполняет worker проекта. Задачи с `max_cost_kopecks>0` — модельные
+(`kind=model`), их исполняет только AgentExecutor и только при
+`paid_execution=True`; worker не может их забрать или завершить. Платное
+исполнение по умолчанию выключено. Фактическую стоимость назначает роутер
+(`AgentRuntime`/`FinanceController`), клиент не может её передать: поле
+`cost_kopecks` в результате отклоняется. Это исключает подмену финансового
+результата и двойное списание.
 
 Повтор с тем же idempotency key возвращает прежний ответ; другое тело с тем же
 ключом — `idempotency conflict`. Делегирование создаёт дочернюю задачу с
@@ -83,7 +90,8 @@ idempotency и routing-метаданные. Жизненный цикл job:
 settle) остаётся в `AgentExecutor` + `AgentFinanceBridge` + `FinanceController`.
 Шлюз не создаёт параллельный финансовый учёт и не резервирует деньги.
 
-Gateway-задачи помечены `source='gateway'`; внутренний `AgentExecutor`
+Модельные задачи помечены `source='router'`, локальные — `source='gateway'`;
+внутренний `AgentExecutor`
 вызывает `claim`/`recover` с `source='internal'` по умолчанию и не может
 забрать внешнюю задачу. Если процесс упал между записью link и созданием job,
 `/v1/tasks/status` пересоздаёт job с тем же `job_id`; job без link закрывается

@@ -993,3 +993,42 @@ Linux file-vault для секретов проекта, приватный Unix
 нагрузочный порог под параллельной нагрузкой; отдельный повтор прошёл),
 21 skipped; новые клиент/worker/admin-тесты 21/21. Реальные ключи, платные
 API, production, CLINER24-prod-copy, main и develop не изменялись.
+
+## 01.12.2026 — интеллектуальное исполнение внешних задач
+
+- GatewayService: `paid_execution` по умолчанию выключен. Задачи делятся на
+  `tool` (worker проекта) и `model` (только AgentExecutor, source=router).
+  Worker не может claim/result модельную задачу; стоимость назначает роутер.
+- AgentExecutor: состояние job сохраняется в `jobs.state_json` после каждого
+  шага. Внешний tool request переводит job в `waiting_tool`; worker отвечает
+  через `/v1/tools/claim|result`, executor продолжает с историей.
+- `inflight` перед платным вызовом; при сбое — `model_result_uncertain` без
+  повторного запроса. `requesting` защищает от потери tool request.
+  Просроченный tool request возвращает job executor'у для `tool_timeout`
+  и освобождения финансового резерва.
+- `record_step` идемпотентен по `(job_id, step_no)`.
+- Owner assertion: HMAC, project/action/params, TTL, single-use nonce;
+  `/v1/admin/action` (assign_model, set_budget, set_permissions,
+  stop_employee, emergency_stop). Ключ не выдаётся внешнему проекту.
+- Guardian: независимый read-only анализ бюджета, повторных задач, отказов,
+  self-edit и делегирования. Runtime запрещает агенту менять собственный
+  grant.
+- Anthropic-фасад: опциональный DNS-resolver отклоняет private/loopback
+  ответы (DNS-rebinding). Результаты инструментов и модели помечены
+  `untrusted`.
+- CLINER24: worker выполняет router tool requests; реестр расширен до 10
+  read-only инструментов; инструкции 23 ролей дополнены границами и
+  безопасностью; `company_map()` для Анны; конфигурация primary/fallback,
+  auto/manual, провайдеров, локальных моделей, max cost, capabilities,
+  min quality (executor пока использует первую модель).
+- Linux CI: GitHub Actions доступны. `linux-smoke` прошёл на Ubuntu 24.04
+  (vault, Unix socket, SO_PEERCRED, запуск шлюза, подписанный запрос);
+  CLINER24 focused job прошёл. Найдены и исправлены: права ciphertext
+  `0600` и платформенный суффикс секрета в тесте.
+- Stage 2: отдельная ветка `stage2/emergency-import` с критериями приёмки,
+  без слияния.
+
+Финальная локальная регрессия MODEL-ROUTER: 1075 тестов, 1074 успешных,
+0 ошибок, 1 прежний пропуск, 342.767 секунды. GitHub Actions: linux-smoke
+(включая gateway service, owner socket, vault) и CLINER24 focused job —
+успешны на Ubuntu 24.04.

@@ -21,6 +21,14 @@
 | Утечка PII/секретов | worker отдаёт только белый список колонок; секрет не логируется | `test_orders_view_hides_personal_data` |
 | Обход аварийного отключения | при `EmergencyShutdown` создание/claim задач запрещены; результат в полёте принимается | `test_16` |
 | Orphan job starvation | job без link закрывается как failed | claim path |
+| Повтор платного вызова после сбоя | `inflight` сохраняется до вызова; resume → `model_result_uncertain` | `test_04_inflight...` |
+| Потеря external tool request | `requesting` + `tool_request_for_call`; иначе `tool_request_uncertain` | `test_05...` |
+| Tool timeout | запрос failed, job queued; executor завершает и освобождает финансы | `test_03_timeout...` |
+| Подмена owner-действия | HMAC assertion, project/action/params, TTL, nonce single-use | `test_owner_assertion`, `test_21...` |
+| Самоизменение Анны | runtime запрещает `update_agent(actor=self)` | `test_07...` |
+| Аномалии | независимый Guardian, read-only | `test_guardian` |
+| DNS-rebinding | опциональный resolver проверяет все ответы на private/loopback | `test_dns_resolver...` |
+| Prompt injection | tool/model results помечены `untrusted`; запись в память с префиксом | executor |
 
 ## Остаточные риски
 
