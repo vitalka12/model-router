@@ -22,11 +22,12 @@ jobs:
         run: |
           python -m unittest \
             tests.test_secret_store_file \
-            tests.test_owner_ipc \
+            tests.test_agent_runtime \
             tests.test_integration_gateway \
             tests.test_integration_transport \
             tests.test_integration_client \
             tests.test_integration_service \
+            tests.test_integration_chain \
             tests.test_anthropic_compat
       - name: Vault, Unix socket and permissions
         run: python scripts/linux_smoke.py

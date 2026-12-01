@@ -10,8 +10,12 @@
 - `scripts/linux_smoke.py`:
   - file-vault AES-256-GCM: сохранение/чтение/удаление, мастер-ключ 32 байта,
     права `0600`, каталог `0700`, отсутствие plaintext в БД и ciphertext;
-  - Unix owner socket: каталог `0700`, сокет `0600`, `SO_PEERCRED`,
-    подписанный пакет `finance.get_budget`, ответ `ok`.
+  - секрет проекта интеграционного шлюза на Linux хранится в `.vault`, а не
+    в DPAPI (`IntegrationGateway` выбирает backend по платформе);
+  - запуск шлюза на Unix socket: каталог `0700`, сокет `0600`, подписанный
+    запрос `/v1/status` → 200, удаление сокета при закрытии;
+  - Unix owner socket: `SO_PEERCRED`, подписанный пакет `finance.get_budget`,
+    ответ `ok`.
 - CLINER24: `.github/workflows/model-router-integration.yml` запускает только
   клиент/worker/admin-тесты и read-only диагностику.
 
@@ -34,4 +38,6 @@ Windows завершается `skipped (POSIX only)`; CI — единствен
 1. Файловое хранилище: шифрование, целостность, права.
 2. Unix socket: права, peer UID, кадрирование, ответ сервиса.
 3. Интеграционные тесты: HMAC, replay, project isolation, lease, chain.
-4. Read-only диагностика CLINER24 остаётся выключенной по умолчанию.
+4. Запуск шлюза как службы на Unix socket с проверкой прав и одного
+   подписанного запроса.
+5. Read-only диагностика CLINER24 остаётся выключенной по умолчанию.
